@@ -1,0 +1,38 @@
+[
+  {
+    "id": "cdc-tetanus-wound-management",
+    "title": "CDC Clinical Guidance for Wound Management to Prevent Tetanus",
+    "section": "Wound assessment and care; Tetanus vaccination status evaluation; TIG assessment",
+    "url": "https://www.cdc.gov/tetanus/hcp/clinical-guidance/index.html",
+    "authorities": ["cdc", "centers for disease control and prevention", "u s centers for disease control and prevention"],
+    "terms": ["tetanus", "tetanus wound", "tetanus booster", "tetanus prophylaxis", "tetanus immune globulin", "tdap wound"],
+    "access": "Open the CDC guidance and read the wound category, vaccination history, and applicable vaccination or TIG section. Confirm access to the section before citing it."
+  },
+  {
+    "id": "uspstf-osteoporosis-screening",
+    "title": "USPSTF Osteoporosis to Prevent Fractures: Screening",
+    "section": "Recommendation Summary; Practice Considerations",
+    "url": "https://www.uspreventiveservicestaskforce.org/uspstf/recommendation/osteoporosis-screening",
+    "authorities": ["uspstf", "us preventive services task force", "u s preventive services task force", "united states preventive services task force"],
+    "terms": ["osteoporosis", "osteoporosis screening", "screen osteoporosis", "bone density screening", "bone mineral density", "osteoporotic fracture risk"],
+    "access": "Open the population row and Practice Considerations on risk assessment and screening tests. Confirm that the local passage includes the governing recommendation and population."
+  },
+  {
+    "id": "nice-ng81-glaucoma",
+    "title": "NICE NG81 Glaucoma: diagnosis and management",
+    "section": "Recommendations 1.1 Case-finding, 1.2 Diagnosis, 1.4 Treatment, and 1.5 Reassessment",
+    "url": "https://www.nice.org.uk/guidance/ng81/chapter/recommendations",
+    "authorities": ["nice", "nice ng81", "ng81", "national institute for health and care excellence"],
+    "terms": ["glaucoma", "nice ng81", "ocular hypertension", "glaucoma diagnosis", "glaucoma treatment", "intraocular pressure", "laser trabeculoplasty"],
+    "access": "Open the relevant recommendation and record its number. NICE requires separate permission for AI use. Keep this as a locator unless permission covers the proposed processing."
+  },
+  {
+    "id": "endocrine-society-vitamin-d",
+    "title": "Endocrine Society Vitamin D for the Prevention of Disease",
+    "section": "Guideline Resources, numbered Recommendations and Technical remarks; JCEM List of Recommendations",
+    "url": "https://www.endocrine.org/clinical-practice-guidelines/vitamin-d-for-prevention-of-disease",
+    "authorities": ["endocrine society", "the endocrine society"],
+    "terms": ["vitamin d", "25 hydroxyvitamin d", "25 oh d", "cholecalciferol screening"],
+    "access": "Open the Society's numbered recommendation and Technical remarks for the population. Follow the journal DOI for the corrected full guideline. Keep this as a locator unless documented rights permit ingestion."
+  }
+]

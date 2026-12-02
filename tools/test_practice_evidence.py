@@ -1,0 +1,370 @@
+"""Exercise practice evidence retrieval with a disposable source corpus."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from hashlib import sha256
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import guidelines_index
+from guidelines_manifest_test_support import trusted_extraction_producer
+from practice_age_rows import GRADE_HEADER
+from practice_evidence import MAX_PASSAGE_CHARS, retrieve
+from practice_evidence_snapshot import AB_INDEX, PUBLISHER, materialize
+
+
+def record(path: str, **overrides: str | bool) -> dict[str, str | bool]:
+    return {
+        "path": path,
+        "title": "Synthetic amber lung guidance",
+        "section": "Initial pathway",
+        "url": "https://example.org/amber-lung/initial",
+        "primary": True,
+        "topic": "amber lung",
+        "version": "2030",
+        "active": True,
+        **overrides,
+    }
+
+
+class PracticeEvidenceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+        self.corpus = self.root / "corpus"
+        self.corpus.mkdir()
+        snapshot = patch("practice_evidence_snapshot.snapshot_root", return_value=self.root / "snapshot")
+        snapshot.start()
+        self.addCleanup(snapshot.stop)
+        output = patch("practice_evidence.output_root", return_value=self.root / "output")
+        output.start()
+        self.addCleanup(output.stop)
+
+    def write_manifest(self, *rows: dict[str, str | bool]) -> None:
+        (self.corpus / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
+
+    def test_failed_governing_read_is_not_replaced_by_an_incidental_match(self):
+        (self.corpus / "other.md").write_text("A negative test is reviewed on Monday.", encoding="utf-8")
+        self.write_manifest(record("missing.md", topic="amber antigen confirmation"),
+                            record("other.md", topic="weekly audit"))
+        r = retrieve("What confirms a negative amber antigen test?", self.corpus)
+        self.assertEqual(r["status"], "access_failure")
+        self.assertIn("governing_source_unavailable", r["issues"])
+        self.assertFalse(r["passages"])
+
+    def test_returns_relevant_active_excerpt_with_its_source(self) -> None:
+        (self.corpus / "current.txt").write_text(
+            "Introduction for the registry.\n\nAmber lung workup starts with the labeled specimen.\n"
+            "\nThe supply order belongs in the warehouse.", encoding="utf-8",
+        )
+        (self.corpus / "old.txt").write_text("Amber lung workup starts with a superseded specimen.", encoding="utf-8")
+        self.write_manifest(record("old.txt", active=False, version="2020"), record("current.txt"))
+
+        result = retrieve("Which specimen starts an amber lung workup?", self.corpus)
+
+        self.assertEqual(result["status"], "primary_evidence")
+        passage, = result["passages"]
+        self.assertEqual(passage["text"], "Amber lung workup starts with the labeled specimen.")
+        self.assertEqual(passage["source_path"], "current.txt")
+        self.assertEqual(passage["section"], "Initial pathway")
+        self.assertEqual(passage["version"], "2030")
+        self.assertEqual(passage["url"], "https://example.org/amber-lung/initial")
+        self.assertIs(passage["primary"], True)
+
+    def test_absent_index_leaves_catalog_and_coverage_locators(self) -> None:
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(self.root / "absent.sqlite")}):
+            result = retrieve("Who should receive osteoporosis screening for fracture prevention?")
+
+        self.assertEqual(result["status"], "locator_only")
+        self.assertIn("index_unavailable", result["issues"])
+        self.assertTrue(any(
+            passage["source_path"] == "reference/thresholds/osteoporosis-screening-and-fracture-prevention.md"
+            for passage in result["passages"]
+        ))
+        self.assertTrue(all(not passage["primary"] for passage in result["passages"]))
+
+    def test_external_locator_is_separate_from_passages_and_custom_corpus(self) -> None:
+        reference = self.root / "reference"
+        reference.mkdir()
+        (reference / "blind-practice-locators.json").write_text(json.dumps([{
+            "id": "amber-guide", "title": "Official amber specimen guidance", "section": "Intake recommendations",
+            "url": "https://example.org/amber", "terms": ["amber specimen"],
+            "access": "Open the guidance and find Intake recommendations.",
+        }]))
+        self.write_manifest()
+        with patch("practice_evidence.REPO_ROOT", self.root):
+            default = retrieve("What governs amber specimen intake?")
+            custom = retrieve("What governs amber specimen intake?", self.corpus)
+        self.assertEqual(default["passages"], [])
+        self.assertEqual(default["locators"], [{"id": "amber-guide", "title": "Official amber specimen guidance",
+            "section": "Intake recommendations", "url": "https://example.org/amber",
+            "access": "Open the guidance and find Intake recommendations."}])
+        self.assertNotIn("locators", custom)
+
+    def test_default_private_primary_requires_current_exact_bytes(self) -> None:
+        source_dir = self.root / "output" / "practice-sources"
+        source_dir.mkdir(parents=True)
+        text = "The amber specimen uses the violet tray during intake."
+        passage = source_dir / "specimen.txt"
+        passage.write_text(text)
+        row = record("specimen.txt", topic="amber specimen intake", observed=date.today().isoformat(),
+                     sha256=sha256(text.encode()).hexdigest())
+        manifest = source_dir / "manifest.json"
+        manifest.write_text(json.dumps([row]))
+        self.write_manifest()
+        question = "Which violet tray is used for amber specimen intake?"
+        with patch("practice_evidence.output_root", return_value=source_dir.parent), patch("practice_evidence.REPO_ROOT", self.root):
+            verified = retrieve(question)
+            explicit = retrieve(question, self.corpus)
+            passage.write_text(f"{text} Changed.")
+            changed = retrieve(question)
+            passage.write_text(text)
+            manifest.write_text(json.dumps([{**row, "observed": "2000-01-01"}]))
+            stale = retrieve(question)
+        self.assertEqual(verified["status"], "primary_evidence")
+        self.assertEqual(verified["passages"][0]["text"], text)
+        self.assertEqual(verified["passages"][0]["freshness"], "authorized_local_observed")
+        self.assertEqual(verified["passages"][0]["edition_observed"], row["observed"])
+        self.assertEqual(explicit["passages"], [])
+        for rejected in (changed, stale):
+            self.assertEqual(rejected["passages"], [])
+            self.assertIn("local_source_unverified", rejected["issues"])
+
+    def test_named_authority_refuses_other_publishers_without_hiding_topical_cross_authority_sources(self) -> None:
+        reference = self.root / "reference"
+        reference.mkdir()
+        (reference / "blind-practice-locators.json").write_text(json.dumps([{
+            "id": "amber-guide", "title": "Standards Board guide", "section": "Intake recommendations",
+            "url": "https://board.example.org/amber", "terms": ["amber specimen", "violet sample"],
+            "access": "Open the publisher's Intake recommendations.", "authorities": ["Standards Board"],
+        }]))
+        private = self.root / "output" / "practice-sources"
+        private.mkdir(parents=True)
+        text = "Use the violet tray during the intake of a violet sample."
+        (private / "specimen.txt").write_text(text)
+        prior = record("specimen.txt", url="https://other.example.org/specimen", topic="violet sample intake",
+                       observed=date.today().isoformat(), sha256=sha256(text.encode()).hexdigest())
+        manifest = private / "manifest.json"
+        manifest.write_text(json.dumps([prior]))
+        with patch("practice_evidence.REPO_ROOT", self.root):
+            named = retrieve("What does the Standards Board advise for amber specimen intake?")
+            open_scope = retrieve("What does the guidance advise for amber specimen intake?")
+            manifest.write_text(json.dumps([{**prior, "url": "https://board.example.org/amber#intake"}]))
+            authoritative = retrieve("What does the Standards Board advise for amber specimen intake?")
+        self.assertEqual(named["passages"], [])
+        self.assertEqual(named["locators"][0]["url"], "https://board.example.org/amber")
+        self.assertEqual(open_scope["passages"][0]["text"], text)
+        self.assertEqual(authoritative["passages"][0]["text"], text)
+
+    def test_index_excerpt_uses_observed_page_and_excludes_superseded_edition(self) -> None:
+        publisher = self.corpus / "AHA ACC"
+        publisher.mkdir()
+        current = (
+            "blumenthal-et-al-2026-2026-acc-aha-aacvpr-abc-acpm-ada-ags-"
+            "apha-aspc-nla-pcna-guideline-on-the-management-of.txt"
+        )
+        stale = (
+            "grundy-et-al-2018-2018-aha-acc-aacvpr-aapa-abc-acpm-ada-"
+            "ags-apha-aspc-nla-pcna-guideline-on-the-management-of-blood.txt"
+        )
+        excerpt = "Synthetic: the dyslipidemia amber registry uses the violet form."
+        (publisher / current).write_text(f"Title page.\f{excerpt}", encoding="utf-8")
+        (publisher / stale).write_text(
+            "Synthetic: dyslipidemia amber registry uses the obsolete form.", encoding="utf-8",
+        )
+        documents = [
+            {
+                "doc_id": f"AHA ACC/{filename.removesuffix('.txt')}",
+                "title": "Synthetic excerpt",
+                "society": "AHA ACC",
+                "source": f"AHA ACC/{filename.removesuffix('.txt')}.pdf",
+                "output": f"AHA ACC/{filename}",
+                "document_class": "guideline",
+                "pages": pages,
+                "boilerplate": [],
+                "margin_stripped": [],
+            }
+            for filename, pages in ((current, 2), (stale, 1))
+        ]
+        manifest = {"producer": trusted_extraction_producer(), "documents": documents}
+        (self.corpus / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        database = self.root / "guideline-fixture.sqlite"
+        guidelines_index.build(self.corpus, database)
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(database)}):
+            result = retrieve("Which dyslipidemia amber registry form is used?")
+
+        self.assertEqual(result["status"], "primary_evidence")
+        passage, = [passage for passage in result["passages"] if passage["primary"]]
+        self.assertEqual(passage["text"], excerpt)
+        self.assertEqual(passage["section"], "Page 2")
+        self.assertEqual(passage["url"].lower(), "https://doi.org/10.1161/cir.0000000000001423")
+        self.assertEqual(passage["freshness"], "registry_current")
+
+    def test_source_outside_corpus_is_an_access_failure(self) -> None:
+        (self.root / "outside.txt").write_text("Amber lung workup source.", encoding="utf-8")
+        self.write_manifest(record("../outside.txt"))
+
+        self.assertEqual(
+            retrieve("Amber lung workup?", self.corpus),
+            {"status": "access_failure", "passages": [], "issues": ["source_unavailable"]},
+        )
+
+    def test_indirect_escape_through_directory_link_is_an_access_failure(self) -> None:
+        outside = self.root / "private"
+        outside.mkdir()
+        (outside / "source.txt").write_text("Amber lung workup source.", encoding="utf-8")
+        try:
+            (self.corpus / "nested").symlink_to(outside, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"directory links unavailable: {error}")
+        self.write_manifest(record("nested/source.txt"))
+
+        result = retrieve("Amber lung workup?", self.corpus)
+
+        self.assertEqual(result["status"], "access_failure")
+        self.assertEqual(result["passages"], [])
+
+    def test_absent_evidence_is_distinct_from_locator_and_missing_manifest(self) -> None:
+        (self.corpus / "locator.txt").write_text("Amber lung registry source locator.", encoding="utf-8")
+        self.write_manifest(record("locator.txt", primary=False))
+
+        matched = retrieve("Where is the amber lung registry?", self.corpus)
+        self.assertEqual(matched["status"], "locator_only")
+        self.assertEqual(matched["issues"], [])
+        self.assertIs(matched["passages"][0]["primary"], False)
+        self.assertEqual(retrieve("How does vermilion otitis respond?", self.corpus)["status"], "no_match")
+        self.assertEqual(retrieve("Amber lung?", self.root)["status"], "access_failure")
+
+    def test_results_have_bounded_passage_count_and_length(self) -> None:
+        text = ("Amber lung specimen registry. " * 30 + "\n\n") * 12
+        (self.corpus / "large.txt").write_text(text, encoding="utf-8")
+        self.write_manifest(record("large.txt"))
+
+        result = retrieve("Amber lung specimen registry?", self.corpus)
+
+        self.assertGreater(len(result["passages"]), 0)
+        self.assertLessEqual(len(result["passages"]), 4)
+        self.assertTrue(all(len(passage["text"]) <= 700 for passage in result["passages"]))
+
+    def test_repeated_passages_cannot_displace_other_relevant_sources(self) -> None:
+        common = "Amber lung specimen registry."
+        (self.corpus / "repeated.txt").write_text(
+            "\n\n".join(f"{common} Note {index}." for index in range(8)), encoding="utf-8",
+        )
+        (self.corpus / "other.txt").write_text(f"{common} Separate validation.", encoding="utf-8")
+        self.write_manifest(record("repeated.txt"), record("other.txt"))
+
+        packet = retrieve("Which amber lung specimen registry applies?", self.corpus)
+
+        self.assertEqual({source["source_path"] for source in packet["passages"]}, {"repeated.txt", "other.txt"})
+
+    def test_paraphrased_query_keeps_a_discriminating_number_in_the_excerpt(self) -> None:
+        (self.corpus / "source.txt").write_text(
+            "## Eligibility\n\nThe amber lung registry opens at 59 months.", encoding="utf-8",
+        )
+        self.write_manifest(record("source.txt"))
+
+        result = retrieve("Does a 59-month-old qualify for enrollment?", self.corpus)
+
+        self.assertEqual(result["status"], "primary_evidence")
+        self.assertEqual(result["passages"][0]["text"], "The amber lung registry opens at 59 months.")
+
+    def test_public_refresh_cites_only_final_publisher_sections_and_reads_them_offline(self) -> None:
+        index = f"https://{PUBLISHER}/uspstf/topic_search_results?topic_status=P"
+        final = f"https://{PUBLISHER}/uspstf/recommendation/amber-lung"
+        archived = f"https://{PUBLISHER}/uspstf/recommendation/amber-lung-old"
+        links = """
+            <a href="/uspstf/recommendation/amber-lung">Amber lung</a>
+            <a href="/uspstf/recommendation/amber-lung-old">Archived version</a>
+            <a href="https://elsewhere.example/uspstf/recommendation/amber-lung">Outside publisher</a>
+        """
+        page = """
+            <article class="ahrquspstf full">
+            <h4>Final Recommendation Statement</h4><h1>Amber lung</h1>
+            <h4 class="pubdate">June 1, 2025</h4>
+            <h3>Recommendation Summary</h3>
+            <table>
+            <tr><td><p>Adults with amber lung</p></td><td><p>Use the violet specimen.</p></td><td>B</td></tr>
+            </table>
+            <h3>Unrelated background</h3><p>Amber lung uses the orange specimen.</p>
+            </article>
+        """
+        fixtures = {
+            index: links,
+            AB_INDEX: links,
+            final: page,
+            archived: '<div class="ribbon" id="archivedribbon">archived</div>'
+            + page.replace(
+                '<h4 class="pubdate">June 1, 2025</h4>',
+                '<h4 class="pubdate">June 1, 2025</h4><h1>This Recommendation is out of date</h1>',
+            ),
+        }
+        with patch("practice_evidence_snapshot._download", side_effect=fixtures.__getitem__):
+            report = materialize(self.root / "snapshot", 3)
+        self.assertEqual(report["pages_requested"], 2)
+        self.assertEqual(report["pages_materialized"], 1)
+        self.assertEqual(report["unavailable"], [archived])
+
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(self.root / "absent.sqlite")}):
+            result = retrieve("Which specimen is used for amber lung?")
+        passage, = result["passages"]
+        self.assertEqual(result["status"], "primary_evidence")
+        self.assertEqual(passage["url"], final)
+        self.assertEqual(passage["version"], "June 1, 2025")
+        self.assertEqual(passage["section"], "Recommendation Summary")
+        self.assertEqual(passage["freshness"], "publisher_observed")
+        self.assertEqual(passage["text"], "Adults with amber lung | Use the violet specimen. | B")
+
+        manifest = self.root / "snapshot" / "manifest.json"
+        saved = manifest.read_text(encoding="utf-8")
+        stale = json.loads(saved)
+        stale[0]["observed"] = "2000-01-01"
+        manifest.write_text(json.dumps(stale), encoding="utf-8")
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(self.root / "absent.sqlite")}):
+            expired = retrieve("Amber lung specimen?")
+        self.assertEqual(expired["status"], "access_failure")
+        self.assertIn("snapshot_unverified", expired["issues"])
+
+        manifest.write_text(saved, encoding="utf-8")
+        (self.root / "snapshot" / passage["source_path"]).write_text("Amber lung uses a replaced specimen.")
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(self.root / "absent.sqlite")}):
+            tampered = retrieve("Amber lung specimen?")
+        self.assertEqual(tampered["status"], "access_failure")
+        self.assertIn("snapshot_unverified", tampered["issues"])
+
+    def test_public_refresh_preserves_existing_authorized_import(self) -> None:
+        self.write_manifest(record("manual-source.txt"))
+        previous = (self.corpus / "manifest.json").read_bytes()
+        with patch("practice_evidence_snapshot._download") as request:
+            with self.assertRaisesRegex(ValueError, "existing corpus"):
+                materialize(self.corpus, 3)
+        request.assert_not_called()
+        self.assertEqual((self.corpus / "manifest.json").read_bytes(), previous)
+
+    def test_public_selected_age_row_keeps_exact_separate_header_inside_passage_budget(self) -> None:
+        snapshot = self.root / "snapshot"
+        snapshot.mkdir()
+        earlier = "Adults with amber lung aged 20 to 39 years | Use the green specimen. | A"
+        selected = "Adults with amber lung aged 40 to 49 years | Use the violet specimen. See local routing. | B"
+        body = f"{GRADE_HEADER}\n{earlier}\n{selected}\n"
+        (snapshot / "table.txt").write_text(body)
+        (snapshot / "manifest.json").write_text(json.dumps([record(
+            "table.txt", section="Recommendation Summary", observed=date.today().isoformat(),
+            sha256=sha256(body.encode()).hexdigest(),
+        )]))
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(self.root / "absent.sqlite")}):
+            packet = retrieve("What amber lung specimen is used for a 44-year-old adult?")
+        passage, = packet["passages"]
+        self.assertEqual(passage["text"], selected)
+        self.assertEqual(passage["table_header"], GRADE_HEADER)
+        self.assertNotIn(f"{GRADE_HEADER}\n{selected}", body)
+        self.assertLessEqual(len(selected) + 1 + len(passage["table_header"]), MAX_PASSAGE_CHARS)
+
+
+if __name__ == "__main__":
+    unittest.main()

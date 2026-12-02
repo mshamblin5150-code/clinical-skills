@@ -5,6 +5,8 @@ description: Review completed Archer Review FNP practice or exit exams question 
 
 # Exit exam review
 
+For an original unkeyed study set, use [blind practice](../blind-practice/SKILL.md) to answer the whole batch with independent evidence checks.
+
 If the attempt is active, stop and ask the learner to return after completion. Keep stems, screenshots, exports and choice lists on the provider site.
 
 For local evidence reads, start from the absolute “Base directory for this skill” supplied by the runtime. Remove the final `/skills/exit-exam` to get the repository root. Open `<repository root>/reference/thresholds/coverage.md` with its absolute path, then open the artifact named in the matching row under the same directory. When a lookup or permitted read fails, report the unavailable evidence. Give a citation or DOI only when you observed it in a successful read.
@@ -20,6 +22,8 @@ Check the displayed item number, read the full visible explanation, and identify
 ## 3. Verify the decision
 
 Use the owning repository’s [guideline index](../../reference/thresholds/coverage.md) and applicable threshold sheet or [USPSTF recommendations](../../reference/guidelines-uspstf.md) to locate the governing source. A missing or partial sheet leaves the question open. Search using the clinical concept and relevant population, setting, or timing. Open the current guideline, public agency recommendation, FDA label, or primary study that directly addresses the decision. Cite the exact source and section or table and record the review date. Check any rationale detail that could change practice even when the keyed answer is sound. Mark the answer `supported`, `conflicts`, or `insufficient evidence` and record any outdated rationale separately. Use `insufficient evidence` when the source finds too little evidence for or against the keyed decision. Reserve `conflicts` for guidance that actually differs for the relevant population and setting. Explain a discrepancy using the actual difference in population, setting, threshold, timing, or source version. Label any additional clinical proposal `PROPOSED (verify before use)`.
+
+For a missing or partial primary source, open [Practice evidence sources](../../reference/blind-practice-sources.md) for official sections and permitted access routes.
 
 ## 4. Record UpToDate status separately
 
