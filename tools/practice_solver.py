@@ -283,6 +283,10 @@ def parse_packet(item: dict, evidence: dict) -> Packet:
     spans = source_spans(passages)
     if not subject_scoped and not any(passages[identifier].primary for identifier, _ in spans.values()):
         raise Unresolved("locator_only", PACKET_STATUSES["locator_only"])
+    age = question_age(question)
+    if age is not None and age.lower == age.upper:
+        spans = {identifier: (source, quote) for identifier, (source, quote) in spans.items()
+                 if (rule := age_rule(quote)) is None or age.overlaps(rule[0])}
     return Packet(question, choices, passages, spans, subject_scoped)
 
 

@@ -29,6 +29,22 @@ Adults 60 years or older | Third protocol. | I"""
         self.assertEqual(question_age("The patient is 76 years old. Her mother had onset at age 73."), AgeInterval(76, 76))
         self.assertIsNone(question_age("A patient is 74.5 years old."))
 
+    def test_pediatric_visit_ages_do_not_become_elapsed_intervals(self):
+        for phrase, age in (("seven-year visit", 7), ("8-year visit", 8), ("twenty-seven-year-old", 27)):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(question_age(f"A child attends the {phrase}."), AgeInterval(age, age))
+        self.assertIsNone(question_age("A child attends a seven-year follow-up visit."))
+        self.assertIsNone(question_age("A permit is reviewed after a seven-year visit interval."))
+        self.assertIsNone(question_age("The patient's mother attended her seven-year visit."))
+        self.assertIsNone(question_age("A one hundred seven-year-old patient arrives."))
+        self.assertIsNone(question_age("A one hundred and seven-year-old patient arrives."))
+        self.assertIsNone(question_age("A child is between seven and eight years old."))
+        self.assertIsNone(question_age("A child attends either a seven- or eight-year visit."))
+
+    def test_colon_labeled_publisher_population_is_an_age_rule(self):
+        row = "Summary | Children aged 8 to 18 years: Use the violet marker. Grade: B"
+        self.assertEqual(age_rule(row), (AgeInterval(8, 18), "use the violet marker. grade: b"))
+
     def test_ranges_respect_both_ends_of_labeled_grade_rows(self):
         self.assertIn("First protocol", select_age_row("Age between 40 and 49.", self.rows) or "")
         self.assertIn("Second protocol", select_age_row("Age from 50 to 59.", self.rows) or "")

@@ -69,6 +69,29 @@ def model_server(replies, model="openai/gpt-oss-20b"):
 
 
 class PracticeSolverTests(unittest.TestCase):
+    def test_an_outside_age_rule_cannot_prove_a_negative_answer_in_either_format(self):
+        row = "Summary | Children aged 8 to 18 years: Use the violet marker. Grade: B"
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": row}]}
+        question = "A child attends a seven-year visit. Which decision applies to the violet marker?"
+        for choices in ([], ["Avoid all violet markers", "Use violet markers"]):
+            with self.subTest(choices=choices), model_server([]) as requests:
+                result = solve_current({**ITEM, "question": question, "choices": choices}, packet)
+            self.assertEqual((result["status"], result["answer"], result["citations"]), ("insufficient_evidence", None, []))
+            self.assertEqual(requests, [])
+
+    def test_genuine_in_age_negative_is_eligible_in_both_formats(self):
+        row = "For children age 7 or younger, do not use violet markers."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": row}]}
+        question = "A child attends a seven-year visit. Which decision applies to the violet marker?"
+        for choices, replies in (
+            ([], ["Avoid violet markers.", "Do not use violet markers.", "Y", "A"]),
+            (["Avoid violet markers", "Use violet markers"], ["A", "A", "Y", "A", "B", "N", "Z"]),
+        ):
+            with self.subTest(choices=choices), model_server(replies):
+                result = solve_current({**ITEM, "question": question, "choices": choices}, packet)
+            self.assertEqual((result["status"], result["citations"]), ("answered", ["protocol"]))
+            self.assertEqual(result["reason"], row)
+
     def test_issuer_prefixed_title_survives_subject_narrowing_for_a_named_issuer(self):
         annual = "When an amber marker fixture is active, the Association recommends an annual inspection."
         biennial = "When an amber marker fixture is active, the Board recommends a biennial inspection."
@@ -569,15 +592,15 @@ class PracticeSolverTests(unittest.TestCase):
     def test_missing_mismatched_or_ambiguous_age_row_stops_without_answering(self):
         first = "Operators aged 40 to 49 years | Use the intake protocol. | A"
         overlap = "Operators aged 41 to 47 years | Use the fallback protocol. | B"
-        cases = [("A 51-year-old operator?", first), ("An operator whose age is unstated?", first),
-                 ("A 45-year-old operator?", f"{first}\n{overlap}")]
-        for question, text in cases:
+        cases = [("A 51-year-old operator?", first, []), ("An operator whose age is unstated?", first, ["A"]),
+                 ("A 45-year-old operator?", f"{first}\n{overlap}", ["A"])]
+        for question, text, replies in cases:
             item = {**ITEM, "question": question, "choices": ["Grade A", "Grade B"]}
             evidence = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": text, "table_header": GRADE_HEADER}]}
-            with self.subTest(question=question), model_server(["A"]) as requests:
+            with self.subTest(question=question), model_server(replies) as requests:
                 result = solve_current(item, evidence)
             self.assertEqual((result["status"], result["answer"], result["citations"]), ("insufficient_evidence", None, []))
-            self.assertEqual(len(requests), 1)
+            self.assertEqual(len(requests), len(replies))
 
     def test_oversized_table_row_is_never_split_into_a_witness(self):
         text = "Population | Recommendation | Grade\nRegistry staff | " + ("Long condition. " * 50) + "| Amber"
