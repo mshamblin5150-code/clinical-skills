@@ -59,7 +59,7 @@ class ApprovedPublisherLookupTests(unittest.TestCase):
     def test_approved_uspstf_statement_requires_final_summary_and_is_offline_replayable(self):
         url = "https://www.uspreventiveservicestaskforce.org/uspstf/recommendation/osteoporosis-screening"
         html = """<article class="ahrquspstf full"><h4>Final Recommendation Statement</h4>
-            <h1>Fixture osteoporosis statement</h1><h4 class="pubdate">January 15, 2026</h4>
+            <h1>Osteoporosis to Prevent Fractures: Screening</h1><h4 class="pubdate">January 15, 2026</h4>
             <h3>Recommendation Summary</h3><p>Fixture osteoporosis screening mentions the violet specimen.</p>
             <h3>Unapproved background</h3><p>Keep this unrelated section out of the local cache.</p></article>"""
         calls = []
@@ -77,10 +77,26 @@ class ApprovedPublisherLookupTests(unittest.TestCase):
             ):
                 packet = retrieve(question, publisher_lookup=lookup)
                 self.assertEqual(retrieve(question), packet)
+                manifest = document_path(lookup.root, url) / "manifest.json"
+                obsolete = json.loads(manifest.read_text())
+                for row in obsolete:
+                    row["title"] = "Unrelated cached statement"
+                manifest.write_text(json.dumps(obsolete))
+                self.assertFalse(any(p["primary"] for p in retrieve(question)["passages"]))
         self.assertEqual(calls, [url])
         primary, = [p for p in packet["passages"] if p["primary"]]
         self.assertEqual((primary["section"], primary["version"]), ("Recommendation Summary", "January 15, 2026"))
         self.assertNotIn("unrelated section", primary["text"])
+
+    def test_unrelated_successful_uspstf_response_is_not_published_under_an_approved_url(self):
+        url = "https://www.uspreventiveservicestaskforce.org/uspstf/recommendation/osteoporosis-screening"
+        html = """<article class="ahrquspstf full"><h4>Final Recommendation Statement</h4>
+            <h1>Unrelated Final Statement for the Fixture</h1><h4 class="pubdate">January 15, 2026</h4>
+            <h3>Recommendation Summary</h3><p>Fixture unrelated guidance has enough text to be parsed as a summary.</p></article>"""
+        with tempfile.TemporaryDirectory() as stage:
+            lookup = PublisherLookup(Path(stage) / "cache", download=lambda _url: html)
+            self.assertFalse(lookup.acquire(url))
+            self.assertFalse(document_path(lookup.root, url).exists())
 
     def test_only_approved_exact_urls_are_attempted_once_with_a_batch_limit(self):
         calls = []
@@ -133,4 +149,10 @@ class ApprovedPublisherLookupTests(unittest.TestCase):
             self.assertEqual(saved, blind_practice.report(ledger))
             self.assertEqual(saved["items"][0]["status"], "answered")
             self.assertIn(MEASLES, {source["url"] for source in saved["items"][0]["publisher_evidence"]})
+            visible = blind_practice.render_summary(saved)
+            self.assertIn("Source: CDC.", visible)
+            self.assertIn("available at no charge", visible)
+            self.assertEqual(visible.count("Source: CDC."), 1)
+            saved["items"][0].pop("publisher_notice")
+            self.assertNotIn("Source: CDC.", blind_practice.render_summary(saved))
             self.assertEqual(calls, [MEASLES])

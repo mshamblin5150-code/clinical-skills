@@ -230,11 +230,13 @@ def _section_files(
     return captures
 
 
-def capture_document(url: str, html: str, observed: date) -> list[tuple[SnapshotEntry, bytes]]:
+def capture_document(url: str, html: str, observed: date, *, expected_title: str) -> list[tuple[SnapshotEntry, bytes]]:
     """Extract approved summary sections from one final USPSTF statement."""
     if not _publisher_url(url) or not STATEMENT_PATH.fullmatch(urlsplit(url).path):
         raise ValueError("unexpected publisher recommendation URL")
     page, sections = _parse_statement(html)
+    if page.title != expected_title:
+        raise ValueError("publisher recommendation title does not match the approved document")
     if datetime.strptime(page.version, "%B %d, %Y").date() > observed:
         raise ValueError("publisher recommendation date is later than the observation")
     return _section_files(url, page, sections, observed.isoformat())

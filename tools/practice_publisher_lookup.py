@@ -13,14 +13,14 @@ from artifact_lock import ArtifactBusy, hold
 import practice_cdc_sources as cdc
 import practice_evidence_snapshot as uspstf
 
-USPSTF_STATEMENTS = frozenset(
-    f"https://{uspstf.PUBLISHER}/uspstf/recommendation/{name}" for name in (
-        "hepatitis-b-virus-infection-in-pregnant-women-screening",
-        "hepatitis-b-virus-infection-screening",
-        "osteoporosis-screening",
+USPSTF_STATEMENTS = {
+    f"https://{uspstf.PUBLISHER}/uspstf/recommendation/{path}": title for path, title in (
+        ("hepatitis-b-virus-infection-in-pregnant-women-screening", "Hepatitis B Virus Infection in Pregnant Women: Screening"),
+        ("hepatitis-b-virus-infection-screening", "Hepatitis B Virus Infection in Adolescents and Adults: Screening"),
+        ("osteoporosis-screening", "Osteoporosis to Prevent Fractures: Screening"),
     )
-)
-APPROVED_URLS = frozenset(cdc.DOCUMENTS) | USPSTF_STATEMENTS
+}
+APPROVED_URLS = frozenset(cdc.DOCUMENTS) | frozenset(USPSTF_STATEMENTS)
 MAX_REQUESTS = 3
 CACHE_NAME = "practice-publisher-lookup"
 
@@ -29,6 +29,10 @@ def approved_sections(url: str) -> frozenset[str]:
     if url in USPSTF_STATEMENTS:
         return frozenset(uspstf.SECTIONS)
     return frozenset(" — ".join(parts) for parts in cdc.DOCUMENTS[url][2]) if url in cdc.DOCUMENTS else frozenset()
+
+
+def approved_title(url: str) -> str | None:
+    return f"CDC {cdc.DOCUMENTS[url][0]}" if url in cdc.DOCUMENTS else USPSTF_STATEMENTS.get(url)
 
 
 def document_path(root: Path, url: str) -> Path:
@@ -68,8 +72,11 @@ class PublisherLookup:
             return False
         try:
             html = self.download(url)
-            capture = cdc.capture_document if url in cdc.DOCUMENTS else uspstf.capture_document
-            files = capture(url, html, date.today())
+            observed = date.today()
+            if url in cdc.DOCUMENTS:
+                files = cdc.capture_document(url, html, observed)
+            else:
+                files = uspstf.capture_document(url, html, observed, expected_title=USPSTF_STATEMENTS[url])
             destination.mkdir(mode=0o700, parents=True, exist_ok=True)
             manifest = destination / uspstf.PRACTICE_MANIFEST_FILENAME
             with hold(manifest, "capture approved practice publisher evidence"):

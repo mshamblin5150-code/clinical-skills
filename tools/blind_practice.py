@@ -184,6 +184,11 @@ def checked_result(item, packet, decision):
     if acquired:
         result["publisher_evidence"] = [{k: p[k] for k in ("id", "url", "section", "version", "edition_observed",
                                                             "document_digest", "source_path")} for p in acquired]
+        from practice_cdc_sources import ATTRIBUTION, DOCUMENTS
+
+        if any(citation.get("lookup_origin") == "approved_publisher_lookup" and citation["url"] in DOCUMENTS
+               for citation in result["citations"]):
+            result["publisher_notice"] = ATTRIBUTION
     if result["status"] in SOURCE_GAPS and packet.get("locators"):
         result["locators"] = packet["locators"]
     result["reviewed_at"] = datetime.now(timezone.utc).isoformat()
@@ -364,6 +369,8 @@ def render_summary(result):
             lines.append("The same-document lookup did not establish a decision.")
         for citation in item.get("citations", []):
             lines.append(f"{citation['title']}, {citation['section']} — {citation['url']}")
+        if item.get("publisher_notice"):
+            lines.append(item["publisher_notice"])
         for locator in item.get("locators", []):
             lines.append(f"Official source locator · {locator['title']}, {locator['section']} — {locator['url']}")
             lines.append(locator["access"])

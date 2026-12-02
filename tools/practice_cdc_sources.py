@@ -35,6 +35,10 @@ CHLAMYDIA = CDC + "/std/treatment-guidelines/chlamydia.htm"
 MEASLES = CDC + "/measles/hcp/clinical-overview/index.html"
 OUTPATIENT = CDC + "/antibiotic-use/hcp/clinical-care/adult-outpatient.html"
 REUSE = CDC + "/other/agencymaterials.html"
+ATTRIBUTION = (
+    "Source: CDC. Use of these materials does not imply endorsement by CDC, ATSDR, HHS, or the United States Government. "
+    "The material is available at no charge on the CDC website."
+)
 DECLARED_LIMITS = (
     "Only the listed CDC publisher pages and heading paths are captured.",
     "The installer verifies heading, edition, and content digest and does not grade clinical decisions.",
@@ -279,9 +283,7 @@ def _retain_unrelated(manifest: Path, replacements: set[tuple[str, str]]) -> lis
 
 
 def attribution_notice(urls: tuple[str, ...]) -> bytes:
-    return ("Source: CDC. Use of these materials does not imply endorsement by CDC, ATSDR, HHS, "
-            f"or the United States Government. The material is available at no charge on the CDC website. Reuse notice: {REUSE}\n"
-            + "\n".join(urls) + "\n").encode("utf-8")
+    return (f"{ATTRIBUTION} Reuse notice: {REUSE}\n" + "\n".join(urls) + "\n").encode("utf-8")
 
 
 def capture_document(url: str, page: str, observed: date) -> list[tuple[SnapshotEntry, bytes]]:

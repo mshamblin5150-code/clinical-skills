@@ -453,10 +453,12 @@ def _manifest_candidates(
     query = set(WORD.findall(question.casefold()))
     requested = _requested_pairs(re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1]) if within else set()
     publisher_sections: frozenset[str] = frozenset()
+    publisher_title = None
     if publisher_url is not None:
-        from practice_publisher_lookup import approved_sections
+        from practice_publisher_lookup import approved_sections, approved_title
 
         publisher_sections = approved_sections(publisher_url)
+        publisher_title = approved_title(publisher_url)
     documents: list[DocumentMatch] = []
     blocked_topic_matches = 0
     matched_files = 0
@@ -469,7 +471,8 @@ def _manifest_candidates(
             continue
         if source is None or (within is not None and (not source.primary or (_document_url(source.url), source.version) != within)):
             continue
-        if publisher_url is not None and (not source.primary or source.url != publisher_url or source.section not in publisher_sections):
+        if publisher_url is not None and (not source.primary or source.url != publisher_url
+                                          or source.title != publisher_title or source.section not in publisher_sections):
             continue
         matched_files += 1
         if within is not None and matched_files > MAX_LOOKUP_FILES:
