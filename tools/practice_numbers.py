@@ -31,7 +31,10 @@ ELAPSED_MINIMUM = re.compile(
     rf"\b(?:at least|no less than)\s+(?P<value>{DURATION_NUMBER})\s+(?P<unit>days?|weeks?|months?|years?)\s+(?:ago|old)\b", re.I,
 )
 ELAPSED_GATE = re.compile(r"\b(?:once|only when|only if|only after)\b", re.I)
-UNCERTAIN_ELAPSED = re.compile(r"\b(?:not|never|maybe|possibly|uncertain|unknown|roughly|either|or|through)\b", re.I)
+UNCERTAIN_ELAPSED = re.compile(
+    r"\b(?:no|not|never|may|might|maybe|near|perhaps|possibly|uncertain|unknown|roughly|estimated|either|or|through)\b"
+    r"|\b\w+n['’]t\b", re.I,
+)
 PARTIAL_ELAPSED = re.compile(rf"(?:{DURATION_NUMBER}|\b(?:hundred|thousand|million)\b)\s*[-/–—]?\s*$", re.I)
 
 
