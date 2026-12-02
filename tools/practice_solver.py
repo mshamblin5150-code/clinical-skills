@@ -22,7 +22,7 @@ from practice_age_rows import (
     wholly_covered, without_age_estimate,
 )
 from practice_numbers import ELAPSED_MINIMUM, comparisons, elapsed_below_minimum, elapsed_rule_scope
-from practice_scope import absent_context, contradicts_context
+from practice_scope import absent_context, contradicts_context, unsupported_disputed_claim
 
 
 MODEL = "openai/gpt-oss-20b"
@@ -65,6 +65,12 @@ CONDITIONAL = re.compile(
 MISSING_RULE = re.compile(
     rf"{CONDITIONAL.pattern}|\b(?:requir\w*|eligib\w*|qualif\w*|depend\w*|must|provided|subject to)\b",
     re.IGNORECASE,
+)
+QUANTITATIVE_INPUT = re.compile(
+    r"\b(?:amount|quantity|duration|dosage|dose|count|number|frequency|volume|concentration|total)\b", re.I,
+)
+NUMERIC_BOUND = re.compile(
+    r"(?:[<>≤≥]=?|(?:at least|at most|more than|less than|no more than|no less than)\s+)\s*\d", re.I,
 )
 PRIOR_ACTION = re.compile(
     r"\b(?:boosters?|renew(?:al|ing|ed)?|repeat(?:ed|ing)?|reissue(?:d)?|resubmit(?:ted)?|"
@@ -494,11 +500,15 @@ class AgeWitness:
     policy: str
 
 
+DISPUTED_CASE_FACT = re.compile(
+    r"\b(?:unverified|not\s+(?:yet\s+)?verified|does\s+not\s+(?:confirm|establish|verify|determine)\s+whether|"
+    r"(?:records?|notes?|reports?|entries|accounts?)\s+(?:disagree|conflict)\s+(?:on|about|over)\s+whether)\b", re.I,
+)
 ELIGIBILITY_GAP = re.compile(
     r"\b(?:missing|pending|unconfirmed|unavailable|not\s+(?:yet\s+)?(?:available|documented|provided|known)|"
     r"(?:result|finding|outcome|assessment)\s+(?:is\s+)?unknown|"
     r"(?:hasn['’]t|has\s+not|haven['’]t|have\s+not)\s+(?:yet\s+)?(?:come\s+back|returned|arrived|been\s+reported)|"
-    r"cannot\s+(?:confirm|establish|verify))\b", re.I,
+    rf"cannot\s+(?:confirm|establish|verify))\b|{DISPUTED_CASE_FACT.pattern}", re.I,
 )
 
 
@@ -625,6 +635,9 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         rf"{missing_result}|not\s+(?:describe|provided|stated|specified|recorded|reported|"
         r"disclosed|documented|known|available))\b", re.I,
     )
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", packet.question)
+    omissions = [sentence for sentence in sentences if len(sentence) <= 450 and omission_cue.search(sentence)][:4]
+    quantitative_omissions = [sentence for sentence in omissions if QUANTITATIVE_INPUT.search(sentence)]
 
     def explain_threshold_pair(decision: Decision, span_id: str, rule: str, omission: str) -> Decision:
         if not ELAPSED_MINIMUM.search(rule):
@@ -653,22 +666,24 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         reason = f"{omission}\nThe source gives two thresholds depending on that detail.\n{rule}\n{quote}\n{comparison}"
         return Decision(decision.status, None, reason, decision.citations, witnesses)
 
-    def prove_missing(passage: Passage | None, witness: tuple[str, str] | None = None) -> Decision:
+    def prove_missing(
+        passage: Passage | None, witness: tuple[str, str] | None = None, *, quantitative_only: bool = False,
+    ) -> Decision:
         fallback = Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
-        sentences = re.split(r"(?<=[.!?])\s+|\n+", packet.question)
-        omissions = [sentence for sentence in sentences if len(sentence) <= 450 and omission_cue.search(sentence)][:4]
+        possible_omissions = quantitative_omissions if quantitative_only else omissions
         try:
             if witness is None:
                 scope = (passage,) if passage else primary.values()
                 spans = [span for source in scope for span in relevant_witnesses(packet, source.id)]
-                named = re.search(rf"\b{missing_result}\b", omissions[0], re.I) if len(omissions) == 1 else None
+                named = re.search(rf"\b{missing_result}\b", possible_omissions[0], re.I) if len(possible_omissions) == 1 else None
                 if named:
                     terms = set(re.findall(r"\b\w{3,}\b", named["assessment"].casefold()))
                     gates = [span for span in spans if re.search(r"\b(?:if|unless|only when|only after)\b", span[1], re.I)
                              and len(terms & set(re.findall(r"\b\w{3,}\b", span[1].casefold()))) >= min(2, len(terms))]
                     if gates:
                         spans = gates
-                snippets = dict(zip(OPTION_LETTERS, (span for span in spans if MISSING_RULE.search(span[1]))))
+                snippets = dict(zip(OPTION_LETTERS, (span for span in spans if MISSING_RULE.search(span[1])
+                                                     and (not quantitative_only or NUMERIC_BOUND.search(span[1])))))
                 if not snippets:
                     return fallback
                 label = ask("missing_witness_selector", (
@@ -684,8 +699,8 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             span_id, condition = witness
             if not MISSING_RULE.search(condition):
                 return fallback
-            if len(omissions) > 1:
-                labels = dict(zip(OPTION_LETTERS, omissions))
+            if len(possible_omissions) > 1:
+                labels = dict(zip(OPTION_LETTERS, possible_omissions))
                 code = ask("missing_omission_selector", (
                     "Choose the sentence that explicitly leaves an input to the source rule unknown. Use X if none of "
                     "the omissions listed is an input to this rule."), "".join(labels) + "X", Question=packet.question,
@@ -694,7 +709,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                     return fallback
                 omission = labels[code]
             else:
-                omission = omissions[0] if omissions else None
+                omission = possible_omissions[0] if possible_omissions else None
             facts = comparisons(packet.question, condition)
             context = {"Comparison facts": facts} if facts else {}
             if omission is not None:
@@ -734,7 +749,16 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                 veto = ask("missing_known_fact_veto", compatibility_task, "AX",
                            Scenario=" ".join(known), Rule=condition, **context)
                 if veto == "X":
-                    return fallback
+                    if omission not in quantitative_omissions or not NUMERIC_BOUND.search(condition):
+                        return fallback
+                    stated = dict(zip(OPTION_LETTERS, known))
+                    if stated and ask("quantitative_known_conflict", (
+                        "Select the stated fact that directly contradicts a condition of the source rule even "
+                        "if the omitted quantity meets its threshold. Do not use an unknown fact as a contradiction. "
+                        "An age inside the stated range or an allowed alternative does not contradict the rule. "
+                        "Select X if no listed fact contradicts the rule."),
+                        "".join(stated) + "X", **{"Stated case facts": stated, "Source rule": condition, **context}) != "X":
+                        return fallback
         except Unresolved:
             return fallback
         if confirmed != "Y":
@@ -856,6 +880,10 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             _, unresolved_age = age_scope(packet, next(iter(primary.values())), ask, stages)
             if unresolved_age is not None:
                 return unresolved_age
+        if quantitative_omissions:
+            missing = prove_missing(None, quantitative_only=True)
+            if missing.status == "missing_detail":
+                return missing
         return abstain()
     passage = primary[source]
     stages[-1]["governing_source"] = passage.id
@@ -971,6 +999,22 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     if selected == "X":
         return abstain(passage)
     option_id, answer = options[selected]
+    if gap is not None and DISPUTED_CASE_FACT.search(gap):
+        if unsupported_disputed_claim(answer, quote):
+            stages.append({"stage": "disputed_fact_release", "status": "unsupported_scope"})
+            return Decision("insufficient_evidence", None,
+                            "The cited rule does not establish a single decision for the unresolved case.", (), ())
+        invariant = ask("disputed_fact_release", (
+            "Check the exact proposed answer under each of the conflicting case descriptions or each possible value "
+            "of the unverified fact. Use Y only if the cited rule directly gives that same answer in every version "
+            "without assuming a value or changing the clinical decision. A rule for one version does not cover "
+            "the other, and silence about an alternative does not make both equivalent. Use N if the cited text "
+            "does not establish the proposed answer for even one version."),
+            "YN", Question=packet.question, **{"Disputed scenario fact": gap, "Proposed answer": answer,
+                                               "Cited rule": quote})
+        if invariant != "Y":
+            return Decision("insufficient_evidence", None,
+                            "The cited rule does not establish a single decision for the unresolved case.", (), ())
     if PRIOR_ACTION.search(answer) and UNKNOWN_PRIOR_ACTION.search(quote) and not PRIOR_ACTION.search(quote):
         stages.append({"stage": "option_precision", "status": "prior_action_unestablished", "citations": [passage.id],
                        "quote_sha256": [witness_digest]})
@@ -1209,10 +1253,16 @@ def solve(item: dict, evidence: dict, *, use_microtasks: bool = True, clarify_mi
     source_versions: dict[str, str] = {}
     passage_count = 0
     identifier = item.get("id") if isinstance(item, dict) else None
+    question = item.get("question") if isinstance(item, dict) else None
     if type(identifier) not in (str, int):
         identifier = None
 
     def result(status: str, answer: str | None, reason: str, citations: tuple[str, ...] = ()) -> dict:
+        if status in {
+            "insufficient_evidence", "access_failure", "locator_only", "no_match",
+            "verifier_disagreement", "distractor_conflict", "permutation_disagreement",
+        } and isinstance(question, str) and (gap := eligibility_gap(question)) and DISPUTED_CASE_FACT.search(gap):
+            reason = f"{gap}\n{reason}"
         return {"id": identifier, "status": status, "answer": answer, "reason": reason, "citations": list(citations),
                 "metrics": {"model": MODEL, "passage_count": passage_count, "stages": stages,
                             "source_versions": source_versions, "elapsed_ms": round((monotonic() - start) * 1_000)}}

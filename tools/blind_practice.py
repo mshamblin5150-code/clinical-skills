@@ -180,6 +180,15 @@ def checked_result(item, packet, decision):
     result["citations"] = [{k: v for k, v in passages[i].items() if k != "text"} for i in ids]
     result["retrieved"] = [{k: p[k] for k in ("id", "title", "section", "url", "primary", "version") if k in p}
                            for p in packet["passages"]]
+    acquired = [p for p in packet["passages"] if p.get("lookup_origin") == "approved_publisher_lookup"]
+    if acquired:
+        result["publisher_evidence"] = [{k: p[k] for k in ("id", "url", "section", "version", "edition_observed",
+                                                            "document_digest", "source_path")} for p in acquired]
+        from practice_cdc_sources import ATTRIBUTION, DOCUMENTS
+
+        if any(citation.get("lookup_origin") == "approved_publisher_lookup" and citation["url"] in DOCUMENTS
+               for citation in result["citations"]):
+            result["publisher_notice"] = ATTRIBUTION
     if result["status"] in SOURCE_GAPS and packet.get("locators"):
         result["locators"] = packet["locators"]
     result["reviewed_at"] = datetime.now(timezone.utc).isoformat()
@@ -195,7 +204,8 @@ def runtime_identity():
     identity = {"model": MODEL, "files": {
         name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
         for name in ("blind_practice.py", "practice_evidence.py", "practice_solver.py", "practice_numbers.py",
-                     "practice_age_rows.py", "practice_strength.py", "practice_scope.py")
+                     "practice_age_rows.py", "practice_strength.py", "practice_scope.py", "practice_publisher_lookup.py",
+                     "practice_cdc_sources.py", "practice_evidence_snapshot.py")
     }}
     port = int(os.environ.get("PRACTICE_SOLVER_PORT", "1234"))
     try:
@@ -359,6 +369,8 @@ def render_summary(result):
             lines.append("The same-document lookup did not establish a decision.")
         for citation in item.get("citations", []):
             lines.append(f"{citation['title']}, {citation['section']} — {citation['url']}")
+        if item.get("publisher_notice"):
+            lines.append(item["publisher_notice"])
         for locator in item.get("locators", []):
             lines.append(f"Official source locator · {locator['title']}, {locator['section']} — {locator['url']}")
             lines.append(locator["access"])
@@ -409,6 +421,7 @@ def main(argv):
                 result = {"id": args.item, "attempts": [json.loads(r[0]) for r in results]}
         else:
             from practice_evidence import lookup_again, retrieve
+            from practice_publisher_lookup import CACHE_NAME, PublisherLookup
             from practice_solver import solve
             if args.command == "resume":
                 items = [{k:r[k] for k in ("id","question","choices")} for r in report(args.db)["items"]]
@@ -421,7 +434,8 @@ def main(argv):
                 print(f"[{ordinal}/{total}] {key} saved ({status})", file=sys.stderr, flush=True)
 
             decide = partial(solve, clarify_missing_detail=args.clarify)
-            result = run(db, items, args.sources, getattr(args, "recheck", []), retrieve, decide,
+            find_evidence = partial(retrieve, publisher_lookup=PublisherLookup(output_root() / CACHE_NAME))
+            result = run(db, items, args.sources, getattr(args, "recheck", []), find_evidence, decide,
                          changed=getattr(args, "changed", False), progress=progress, runtime=runtime_identity(),
                          lookup=lookup_again)
         if getattr(args, "format", "json") == "text":

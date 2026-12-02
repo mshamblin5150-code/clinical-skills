@@ -203,11 +203,43 @@ class RecommendationPage(HTMLParser):
         return sections
 
 
-def _capture(url: str) -> tuple[str, RecommendationPage, dict[str, str]]:
+def _parse_statement(html: str) -> tuple[RecommendationPage, dict[str, str]]:
     page = RecommendationPage()
-    page.feed(_download(url))
+    page.feed(html)
     page.close()
-    return url, page, page.extracted()
+    return page, page.extracted()
+
+
+def _capture(url: str) -> tuple[str, RecommendationPage, dict[str, str]]:
+    return url, *_parse_statement(_download(url))
+
+
+def _section_files(
+    url: str, page: RecommendationPage, sections: dict[str, str], observed: str,
+) -> list[tuple[SnapshotEntry, bytes]]:
+    captures: list[tuple[SnapshotEntry, bytes]] = []
+    for section, text in sections.items():
+        content = text.encode("utf-8")
+        digest = hashlib.sha256(content).hexdigest()
+        entry: SnapshotEntry = {
+            "path": f"{digest}.txt", "title": page.title, "section": section, "url": url,
+            "primary": True, "topic": page.title, "version": page.version,
+            "active": True, "observed": observed, "sha256": digest,
+        }
+        captures.append((entry, content))
+    return captures
+
+
+def capture_document(url: str, html: str, observed: date, *, expected_title: str) -> list[tuple[SnapshotEntry, bytes]]:
+    """Extract approved summary sections from one final USPSTF statement."""
+    if not _publisher_url(url) or not STATEMENT_PATH.fullmatch(urlsplit(url).path):
+        raise ValueError("unexpected publisher recommendation URL")
+    page, sections = _parse_statement(html)
+    if page.title != expected_title:
+        raise ValueError("publisher recommendation title does not match the approved document")
+    if datetime.strptime(page.version, "%B %d, %Y").date() > observed:
+        raise ValueError("publisher recommendation date is later than the observation")
+    return _section_files(url, page, sections, observed.isoformat())
 
 
 def _capture_if_available(url: str) -> tuple[str, RecommendationPage, dict[str, str]] | str:
@@ -296,16 +328,9 @@ def materialize(root: Path, limit: int) -> dict[str, object]:
                 unavailable.append(result)
                 continue
             url, page, sections = result
-            for section, text in sections.items():
-                content = text.encode("utf-8")
-                digest = hashlib.sha256(content).hexdigest()
-                name = f"{digest}.txt"
-                _atomic_write(root / name, content)
-                entries.append({
-                    "path": name, "title": page.title, "section": section, "url": url,
-                    "primary": True, "topic": page.title, "version": page.version, "active": True,
-                    "observed": observed, "sha256": digest,
-                })
+            for entry, content in _section_files(url, page, sections, observed):
+                _atomic_write(root / entry["path"], content)
+                entries.append(entry)
     report = {
         "observed": observed, "pages_requested": len(requested),
         "pages_materialized": len(requested) - len(unavailable), "sections": len(entries),
