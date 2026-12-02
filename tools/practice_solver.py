@@ -6,7 +6,7 @@ import argparse
 from dataclasses import dataclass
 from hashlib import sha256
 import http.client
-from itertools import groupby
+from itertools import groupby, zip_longest
 import json
 import os
 import re
@@ -387,6 +387,35 @@ def relevant_witnesses(packet: Packet, passage_id: str) -> list[tuple[str, str]]
     return [spans[index] for index in sorted(ranked[:len(OPTION_LETTERS)])]
 
 
+def explain_uncovered(packet: Packet, decision: Decision) -> Decision:
+    """Describe the unresolved request and distinguish a scope citation from an answer."""
+    primary = [source for source in packet.passages.values() if source.primary]
+    request = packet.question.strip()[:500]
+    titles = "; ".join(dict.fromkeys(source.title for source in primary))
+    reason = f"No governing passage was located for “{request}” in the primary sources checked ({titles})."
+    # Show an explicit scope boundary only for a source whose subject the question names.
+    terms = {term.casefold() for term in re.findall(r"\b\w{4,}\b", packet.question)}
+    stopwords = {"which", "what", "with", "from", "this", "that", "does", "under", "should", "would", "when",
+                 "where", "their", "there", "these", "recommendation", "guideline", "evidence", "statement",
+                 "guidance", "primary", "policy", "source", "according", "section"}
+    for source in primary:
+        title_terms = set(re.findall(r"\b\w{4,}\b", source.title.casefold()))
+        if not ((terms & title_terms) - stopwords):
+            continue
+        for source_id, quote in packet.spans.values():
+            boundary = re.search(
+                r"\b(?:do(?:es)? not (?:cover|apply to|include|address)|excludes?|applies only to)\s+(.+)", quote, re.I
+            )
+            if source_id != source.id or boundary is None:
+                continue
+            setting = {word.removesuffix("s").removesuffix("al")
+                       for word in re.findall(r"\b\w{4,}\b", boundary[1].casefold())}
+            if any(word.removesuffix("s").removesuffix("al") in setting for word in terms - stopwords):
+                reason = f"The checked passages do not establish an answer for the stated case. {source.title} describes its scope as “{quote}”"
+                return Decision(decision.status, None, reason, (source.id,), (sha256(quote.encode()).hexdigest(),))
+    return Decision(decision.status, None, reason, decision.citations, decision.witnesses)
+
+
 def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict], clarify_missing_detail: bool) -> Decision:
     primary = dict(zip(OPTION_LETTERS, (p for p in packet.passages.values() if p.primary)))
     source_texts = {code: p.text for code, p in primary.items()}
@@ -408,11 +437,14 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         detail.update(status="valid", response_token=letter)
         return letter
 
-    def missing_condition(span_id: str, condition: str) -> Decision:
+    def missing_condition(span_id: str, condition: str, omission: str | None = None) -> Decision:
         citation = packet.spans[span_id][0]
         digest = sha256(condition.encode()).hexdigest()
         stages[-1].update(citations=[citation], span_id=span_id, quote_sha256=[digest])
-        reason = f"The scenario lacks information required by this source condition: {condition}" if clarify_missing_detail else condition
+        if omission is not None:
+            reason = f"{omission}\nThe applicable source criterion is: {condition}"
+        else:
+            reason = f"The scenario lacks information required by this source condition: {condition}" if clarify_missing_detail else condition
         return Decision("missing_detail", None, reason, (citation,), (digest,))
 
     def prove_missing(passage: Passage | None, witness: tuple[str, str] | None = None) -> Decision:
@@ -433,18 +465,135 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                     return fallback
                 witness = snippets[label]
             span_id, condition = witness
-            confirmed = ask("missing_fact_verifier", (
-                "Could the source decide this question after supplying the identifiable missing prerequisites of this rule? "
-                "Use Y when one or more values required together by the same condition are genuinely unknown, including a "
-                "setting, and supplying those values would leave every stated fact consistent. Use N if the source is about a "
-                "different decision, no relevant prerequisite is missing, or any stated fact already rules out the rule. "
-                "An expressly negative or affirmative detail is stated, not missing."),
-                "YN", Question=packet.question, **{"Source rule": condition})
+            omission_cue = re.compile(
+                r"\b(?:omit(?:s|ted)?|unknown|unspecified|undisclosed|unreported|unavailable|"
+                r"not\s+(?:provided|stated|specified|recorded|reported|disclosed|documented|known|available))\b", re.I,
+            )
+            sentences = re.split(r"(?<=[.!?])\s+|\n+", packet.question)
+            omissions = [sentence for sentence in sentences if len(sentence) <= 450 and omission_cue.search(sentence)][:4]
+            if len(omissions) > 1:
+                labels = dict(zip(OPTION_LETTERS, omissions))
+                code = ask("missing_omission_selector", (
+                    "Choose the sentence that explicitly leaves an input to the source rule unknown. Use X if none of "
+                    "the omissions listed is an input to this rule."), "".join(labels) + "X", Question=packet.question,
+                    **{"Source rule": condition, "Possible omissions": labels})
+                if code == "X":
+                    return fallback
+                omission = labels[code]
+            else:
+                omission = omissions[0] if omissions else None
+            facts = comparisons(packet.question, condition)
+            context = {"Comparison facts": facts} if facts else {}
+            if omission is not None:
+                confirmed = ask("missing_fact_verifier", (
+                    "Is the explicitly omitted information used to evaluate a stated condition in this source rule? "
+                    "A rule can depend on a quantity calculated from several inputs; if the omitted facts are inputs "
+                    "to it, their absence leaves that condition unevaluated. Use Y when the rule addresses the same decision, "
+                    "the quoted omission leaves a required condition uncheckable, and the facts already stated do not rule "
+                    "it out. Use N if the rule is unrelated, the omitted information does not affect it, or any known "
+                    "condition already rules it out. Evaluate the missing input; do not try to answer the original question."),
+                    "YN", Question=packet.question,
+                    **{"Source rule": condition, "Explicitly omitted information": omission, **context})
+            else:
+                confirmed = ask("missing_fact_verifier", (
+                    "Could the source decide this question after supplying the identifiable missing prerequisites of this rule? "
+                    "Use Y when one or more values required together by the same condition are genuinely unknown, including a "
+                    "setting, and supplying those values would leave every stated fact consistent. Use N if the source is about a "
+                    "different decision, no relevant prerequisite is missing, or any stated fact already rules out the rule. "
+                    "An expressly negative or affirmative detail is stated, not missing."),
+                    "YN", Question=packet.question, **{"Source rule": condition, **context})
+            if confirmed == "Y" and omission is not None:
+                known = [sentence for sentence in sentences if sentence != omission and not sentence.endswith("?")]
+                cue = omission_cue.search(omission)
+                if cue is not None:
+                    known.extend(re.split(r"\s+(?:and|but|although|yet)\s+|[;,]\s+", omission[:cue.start()], flags=re.I)[:-1])
+                    known.extend(re.split(r"\s+(?:but|although|yet)\s+|;\s+", omission[cue.end():], flags=re.I)[1:])
+                if len(re.findall(r"\b\d+(?:\.\d+)?\b", condition)) == 1:
+                    compatibility_task = (
+                        "Can this rule govern the scenario right now if the unreported measurements eventually meet the "
+                        "numeric threshold? A means the scenario is eligible in principle. X means a stated situation "
+                        "blocks it right now, even if the measurement qualifies.")
+                else:
+                    compatibility_task = (
+                        "Can this rule govern the scenario right now if the unreported values eventually meet the corresponding "
+                        "rule conditions? A means the scenario is eligible in principle. X means a stated situation blocks it "
+                        "right now, even if the omitted values satisfy the rule.")
+                veto = ask("missing_known_fact_veto", compatibility_task, "AX",
+                           Scenario=" ".join(known), Rule=condition, **context)
+                if veto == "X":
+                    return fallback
         except Unresolved:
             return fallback
         if confirmed != "Y":
             return fallback
-        return missing_condition(span_id, condition)
+        return missing_condition(span_id, condition, omission)
+
+    def prove_conflict() -> Decision:
+        fallback = Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
+        documents: dict[str, tuple[str, str]] = {}
+        for source in primary.values():
+            url = urlsplit(source.url)
+            documents[source.id] = ((url.hostname or "").removeprefix("www."), url.path.rstrip("/"))
+        grouped = [relevant_witnesses(packet, source.id) for source in primary.values()]
+        witnesses = [witness for group in zip_longest(*grouped) for witness in group if witness is not None]
+        if len({documents[packet.spans[span][0]] for span, _ in witnesses}) < 2:
+            return fallback
+
+        def describe(witness: tuple[str, str]) -> str:
+            span, quote = witness
+            source = packet.passages[packet.spans[span][0]]
+            return f"{source.title} ({source.section})\n{quote}"
+
+        candidates = dict(zip(OPTION_LETTERS, witnesses))
+        first = ask("conflict_first_witness", (
+            "Select one primary-source rule that applies to the exact population, setting, and decision in the "
+            "question and is part of the apparent disagreement. Choose a rule that directly states the applicable "
+            "recommendation. Return X if no candidate provides one."),
+            "".join(candidates) + "X", Question=packet.question,
+            **{"Source rules": {label: describe(witness) for label, witness in candidates.items()}})
+        if first == "X":
+            def terms(text: str) -> set[str]:
+                return set(re.findall(r"\b\w{4,}\b", text.casefold()))
+
+            question_terms = terms(packet.question)
+            first = max(candidates, key=lambda label: len(question_terms & terms(candidates[label][1])))
+            stages[-1].update(recovery="lexical_candidate", recovery_span_id=candidates[first][0])
+        first_witness = candidates[first]
+        first_source = packet.spans[first_witness[0]][0]
+
+        competing = dict(zip(OPTION_LETTERS, (
+            witness for witness in witnesses
+            if documents[packet.spans[witness[0]][0]] != documents[first_source]
+            and normalized(witness[1]) != normalized(first_witness[1])
+        )))
+        if not competing:
+            return fallback
+        second = ask("conflict_second_witness", (
+            "Select the rule from a different source that applies to the same case and explicitly disagrees with "
+            "the first recommendation for the decision asked. Different populations, conditions, settings, or "
+            "decisions do not establish a conflict. Return X if no candidate qualifies."),
+            "".join(competing) + "X", Question=packet.question,
+            **{"First rule": describe(first_witness),
+               "Competing rules": {label: describe(witness) for label, witness in competing.items()}})
+        if second == "X":
+            return fallback
+        second_witness = competing[second]
+        confirmed = ask("conflict_verifier", (
+            "Do both source rules apply to the facts stated and prescribe incompatible answers for the exact "
+            "decision asked? Return Y only if every required condition is established and the two rules give "
+            "answers that cannot both be used for this case. Return N if either rule has an unestablished "
+            "prerequisite, addresses a different case, or is compatible with the other rule."),
+            "YN", Question=packet.question,
+            **{"First rule": describe(first_witness), "Second rule": describe(second_witness)})
+        if confirmed == "N":
+            return fallback
+
+        pair = first_witness, second_witness
+        citations = tuple(packet.spans[span][0] for span, _ in pair)
+        digests = tuple(sha256(quote.encode()).hexdigest() for _, quote in pair)
+        stages[-1].update(citations=list(citations), span_ids=[span for span, _ in pair], quote_sha256=list(digests))
+        return Decision("conflicting_guidance", None, "\n\n".join(describe(witness) for witness in pair),
+                        citations, digests)
 
     def abstain(passage: Passage | None = None) -> Decision:
         code = ask("classify_abstention", (
@@ -457,6 +606,8 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         status = statuses[code]
         if status == "missing_detail":
             return prove_missing(passage)
+        if status == "conflicting_guidance":
+            return prove_conflict()
         reason = UNSETTLED_REASONS.get(status, "The supplied primary passages do not establish a recommendation for this scenario.")
         return Decision(status, None, reason, (), ())
 
@@ -713,6 +864,8 @@ def solve(item: dict, evidence: dict, *, use_microtasks: bool = True, clarify_mi
                          else solve_open(packet, port, deadline, stages))
         except Unresolved as failure:
             return result(failure.status, None, failure.reason)
+        if candidate.status == "insufficient_evidence" and not candidate.citations:
+            candidate = explain_uncovered(packet, candidate)
         return result(candidate.status, candidate.answer, candidate.reason, candidate.citations)
 
     accepted: Decision | None = None

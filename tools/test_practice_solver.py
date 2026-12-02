@@ -194,6 +194,27 @@ class PracticeSolverTests(unittest.TestCase):
                          ("missing_detail", None, rule, ["protocol"]))
         self.assertIn("one or more values required together", requests[-1][1]["messages"][0]["content"])
 
+    def test_explicit_omission_reports_the_actual_missing_detail_and_exact_rule(self):
+        omitted = "The log omits the average daily output and number of production days."
+        item = {**ITEM, "question": f"A line is running. {omitted} Which queue handles its output?"}
+        rule = "Move a running line to senior review when its total production exceeds 200 pieces."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        with model_server(["A", "X", "M", "A", "Y", "A"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("missing_detail", None, ["protocol"]))
+        self.assertIn(omitted, result["reason"])
+        self.assertTrue(result["reason"].endswith(rule))
+
+    def test_explicit_omission_cannot_rescue_an_inapplicable_rule(self):
+        item = {**ITEM, "question": "The line is shut down. The log omits its daily output. Which queue applies?"}
+        rule = "Use the senior queue for a running line after its total production exceeds 200 pieces."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        with model_server(["A", "X", "M", "A", "Y", "X"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("insufficient_evidence", None, []))
+
     def test_unproven_missing_classification_turns_into_insufficient_evidence(self):
         for witness_steps in (["X"], ["A", "N"]):
             with self.subTest(witness_steps=witness_steps), model_server(["A", "X", "M", *witness_steps]):
