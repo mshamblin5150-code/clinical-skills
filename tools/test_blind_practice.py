@@ -90,6 +90,23 @@ class PracticeBatch(unittest.TestCase):
         self.assertIn("Official source locator · Official specimen guide, Intake — https://example.org/specimen", visible)
         self.assertIn(locator["access"], visible)
 
+    def test_default_inference_does_not_receive_local_or_official_locator_metadata(self):
+        primary = {"id": "observed", "title": "Official specimen guide", "section": "Intake",
+                   "url": "https://example.org/specimen", "text": "Use the violet tray.", "primary": True}
+        local = {"id": "catalog", "title": "Coverage registry", "section": "Intake", "url": "", "primary": False}
+        packet = {"status": "primary_evidence", "passages": [local, primary], "locators": [{"id": "official"}]}
+        def solve(item, evidence):
+            self.assertEqual(evidence["passages"], [primary])
+            self.assertNotIn("locators", evidence)
+            return {"status": "answered", "answer": "Violet tray", "reason": primary["text"], "citations": ["observed"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = bp.run(Path(tmp) / "run.db", bp.parse_items("1. Where does the specimen go?"), None, (),
+                           lambda q, s: packet, solve)
+        row, = saved["items"]
+        self.assertEqual(row["answer"], "Violet tray")
+        self.assertEqual([p["id"] for p in row["retrieved"]], ["catalog", "observed"])
+        self.assertEqual([p["id"] for p in row["citations"]], ["observed"])
+
     def test_replay_only_when_the_source_packet_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "ledger.db"

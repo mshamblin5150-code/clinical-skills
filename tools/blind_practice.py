@@ -254,7 +254,11 @@ def run(path, items, source_root, reopen, retrieve, solve, *, pending_only=False
                 if (changed and key not in reopen and row.get("evidence_digest") == packet_digest(packet)
                         and row.get("runtime") == runtime):
                     continue
-                result = checked_result(item, packet, solve(item, packet))
+                inference = packet
+                if source_root is None:
+                    inference = {k: v for k, v in packet.items() if k != "locators"}
+                    inference["passages"] = [p for p in packet["passages"] if p["primary"] or p.get("url")]
+                result = checked_result(item, packet, solve(item, inference))
                 if runtime is not None:
                     result["runtime"] = runtime
                 with db:
