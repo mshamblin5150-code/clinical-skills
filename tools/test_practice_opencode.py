@@ -19,6 +19,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
 
+import artifact_lock_test_support  # noqa: F401
 from practice_opencode import main
 
 

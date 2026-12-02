@@ -30,6 +30,11 @@ KEY_LINE = re.compile(
 
 ANNOTATED_CHOICE = re.compile(r"(?:\(correct(?: answer)?\)|\[correct(?: answer)?\]|[✓✔✅])\s*$", re.I)
 SOURCE_GAPS = {"no_match", "locator_only", "access_failure", "insufficient_evidence"}
+DECLARED_LIMITS = (
+    "A saved ledger result covers the supplied batch and locally available evidence.",
+    "Independent local agreement and an exact citation are checks on the decision, not a guarantee that it is clinically correct.",
+    "Score compares saved answers to a separately supplied key by exact text and cannot adjudicate equivalent short answers.",
+)
 
 
 def parse_items(raw):

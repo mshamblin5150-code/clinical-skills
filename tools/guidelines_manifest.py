@@ -28,6 +28,7 @@ DISCOVERY_CEILING = (
 # walk refusing by default without pretending those producers consume this module.
 NON_EXTRACTION_MANIFEST_OWNERS = {
     "guidelines_recs.py": "recommendation sweep manifest",
+    "practice_evidence_snapshot.py": "verified practice passage manifest shared by the practice reader and CDC installer",
     "uptodate_store.py": "account-level UpToDate dump manifest",
 }
 

@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import artifact_lock_test_support  # noqa: F401
 import practice_cdc_sources
 from practice_evidence import retrieve
 

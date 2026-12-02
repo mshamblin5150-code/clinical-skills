@@ -69,6 +69,49 @@ def model_server(replies, model="openai/gpt-oss-20b"):
 
 
 class PracticeSolverTests(unittest.TestCase):
+    def test_word_boundaries_and_short_subtype_stop_a_wrong_subject_in_both_formats(self):
+        marker_c = "When an amber C permit remains active, send it to the violet tray."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "B", "url": "https://example.test/amber-b",
+             "title": "Amber B Permit: Routing", "text": "Send amber B permits to the yellow tray."},
+            {**PRIMARY_PASSAGE, "id": "C", "url": "https://example.test/amber-c",
+             "title": "Amber C Permit: Routing", "text": marker_c},
+        ]}
+        question = "The amber C permit is active; an amber BC permit is also recorded. Which tray should we use?"
+        for choices, replies in (
+            (["Violet tray", "Yellow tray"], ["A", "A", "Y", "A", "B", "N", "Z"]),
+            ([], ["Violet tray.", "The violet tray.", "Y", "A"]),
+        ):
+            with self.subTest(choices=choices), model_server(replies) as requests:
+                result = solve_current({**ITEM, "question": question, "choices": choices}, packet)
+            self.assertEqual((result["status"], result["citations"]), ("answered", ["C"]))
+            self.assertIn("Amber C Permit: Routing", requests[0][1]["messages"][1]["content"])
+            self.assertNotIn("yellow tray.", requests[0][1]["messages"][1]["content"])
+
+    def test_explicit_comparison_keeps_both_retrieved_subjects(self):
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "B", "title": "Amber B Permit: Routing"},
+            {**PRIMARY_PASSAGE, "id": "C", "title": "Amber C Permit: Routing",
+             "url": "https://example.test/amber-c"},
+        ]}
+        with model_server(["X", "X"]) as requests:
+            solve_current({**ITEM, "question": "Compare routing for amber B permits versus amber C permits."}, packet)
+        self.assertIn('"B"', requests[0][1]["messages"][1]["content"])
+
+    def test_named_subject_without_governing_passage_anchors_bounded_lookup_in_both_formats(self):
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "B", "url": "https://example.test/amber-b",
+             "title": "Amber B Permit: Routing", "text": "Send amber B permits to the yellow tray."},
+            {**PRIMARY_PASSAGE, "id": "C", "url": "https://example.test/amber-c",
+             "title": "Amber C Permit: Routing", "text": "The routing guide contains a tray index."},
+        ]}
+        for choices, replies in (([], ["UNSUPPORTED", "UNSUPPORTED"]), (["Violet tray", "Yellow tray"], ["X", "X"])):
+            with self.subTest(choices=choices), model_server(replies):
+                result = solve_current({**ITEM, "question": "Where does the amber C permit go?", "choices": choices}, packet)
+            self.assertEqual((result["status"], result["citations"]), ("insufficient_evidence", []))
+            self.assertEqual(result["metrics"]["stages"][0]["governing_source"], "C")
+            self.assertNotIn("Amber B", result["reason"])
+
     def test_inconclusive_selected_document_does_not_cite_an_unrelated_scope(self):
         scope = "This guide does not cover copper lamp storage."
         packet = {**EVIDENCE, "passages": [

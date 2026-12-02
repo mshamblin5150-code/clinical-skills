@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import date
+from itertools import pairwise
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from subprocess import SubprocessError
 from typing import Literal, TypedDict
@@ -37,6 +38,11 @@ MAX_SOURCES = 128
 MAX_LOCATORS = 3
 MAX_LOOKUP_FILES = 12
 MAX_LOOKUP_PASSAGES = 2
+DECLARED_LIMITS = (
+    "Retrieval ranks bounded available passages; a missing passage is not a clinical evidence verdict.",
+    "Publisher metadata and threshold locators do not establish primary support.",
+    "Follow-up reads one unchanged manifest document and edition within the original source set.",
+)
 LOCATOR_REGISTRY = "reference/blind-practice-locators.json"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORD = re.compile(r"[a-z\d]+")
@@ -282,7 +288,7 @@ def _read(root: Path, relative: str) -> str:
                 data = stream.read(MAX_FILE_BYTES + 1)
     else:
         path = (root / location).resolve()
-        if not path.is_relative_to(root) or not path.is_file():
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
             raise ValueError("source path is unavailable or outside the corpus")
         with path.open("rb") as stream:
             data = stream.read(MAX_FILE_BYTES + 1)
@@ -339,13 +345,24 @@ def _excerpt_score(text: str, query: set[str]) -> tuple[int, int]:
     return len(meaningful), len(overlap)
 
 
+def _requested_pairs(text: str) -> set[tuple[str, str]]:
+    words = WORD.findall(text.casefold())
+    return {(left, right) for left, right in pairwise(words)
+            if len(left) >= 4 and len(right) >= 4 and left not in STOP_WORDS and right not in STOP_WORDS}
+
+
+def _decision_excerpt_score(text: str, query: set[str], requested: set[tuple[str, str]]) -> tuple[int, int, int]:
+    meaningful, overlap = _excerpt_score(text, query)
+    return meaningful, len(_requested_pairs(text) & requested) if requested else 0, overlap
+
+
 def _manifest_candidates(
     root: Path, question: str, issues: set[str], *, public_snapshot: bool = False, verified_local: bool = False,
     within: tuple[str, str] | None = None, exclude: frozenset[str] = frozenset(),
 ) -> Iterator[tuple[tuple[float, int], Passage]]:
     try:
         root = root.resolve()
-        entries = json.loads(_read(root, "manifest.json"))
+        entries = json.loads(_read(root, practice_evidence_snapshot.PRACTICE_MANIFEST_FILENAME))
         if not isinstance(entries, list) or len(entries) > MAX_SOURCES:
             raise ValueError("manifest must be a bounded array")
     except (OSError, RuntimeError, ValueError):
@@ -354,6 +371,7 @@ def _manifest_candidates(
         return
 
     query = set(WORD.findall(question.casefold()))
+    requested = _requested_pairs(re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1]) if within else set()
     documents: list[DocumentMatch] = []
     blocked_topic_matches = 0
     matched_files = 0
@@ -396,7 +414,7 @@ def _manifest_candidates(
         matching = Counter(word for word in tokens if word in query)
         document_frequency.update(matching.keys())
         excerpt = max((chunk for chunk in _chunks(text) if chunk not in exclude),
-                      key=lambda chunk: _excerpt_score(chunk, query), default="")
+                      key=lambda chunk: _decision_excerpt_score(chunk, query, requested), default="")
         table_header = None
         if public_snapshot and source.section == "Recommendation Summary":
             age_row = select_age_row(question, text)

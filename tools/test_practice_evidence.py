@@ -49,6 +49,15 @@ class PracticeEvidenceTests(unittest.TestCase):
     def write_manifest(self, *rows: dict[str, str | bool]) -> None:
         (self.corpus / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
 
+    def test_portable_reader_compares_resolved_root_and_file(self):
+        from practice_evidence import _read
+
+        alias = self.corpus / "nested"
+        alias.mkdir()
+        (self.corpus / "rule.txt").write_bytes(b"Authorized rule")
+        with patch("os.supports_dir_fd", set()):
+            self.assertEqual(_read(alias / "..", "rule.txt"), "Authorized rule")
+
     def test_followup_reads_one_document_edition_and_refuses_changed_bytes(self):
         overview = "Amber specimen clearance guide: amber specimen clearance describes the administrative path."
         gate = "For amber specimen clearance, the inspector must approve the release certificate first."
@@ -217,6 +226,8 @@ class PracticeEvidenceTests(unittest.TestCase):
              "What does USPSTF recommend regarding hepatitis B infection screening during this pregnancy?", prenatal),
             ("A prenatal patient completed a hepatitis B vaccine series. "
              "When should screening for hepatitis B infection take place?", prenatal),
+            ("A patient at the first prenatal visit shows a negative hepatitis B surface antigen result from an "
+             "earlier pregnancy. What does USPSTF recommend?", prenatal),
             ("A nonpregnant adult has a hepatitis B vaccine history. "
              "Should this adult be screened for hepatitis B infection under the U.S. Preventive Services Task Force guidance?", adult),
             ("The patient had hepatitis B infection screening last month. "
@@ -429,7 +440,7 @@ class PracticeEvidenceTests(unittest.TestCase):
         earlier = "Adults with amber lung aged 20 to 39 years | Use the green specimen. | A"
         selected = "Adults with amber lung aged 40 to 49 years | Use the violet specimen. See local routing. | B"
         body = f"{GRADE_HEADER}\n{earlier}\n{selected}\n"
-        (snapshot / "table.txt").write_text(body)
+        (snapshot / "table.txt").write_bytes(body.encode("utf-8"))
         (snapshot / "manifest.json").write_text(json.dumps([record(
             "table.txt", section="Recommendation Summary", observed=date.today().isoformat(),
             sha256=sha256(body.encode()).hexdigest(),
@@ -442,6 +453,18 @@ class PracticeEvidenceTests(unittest.TestCase):
         self.assertNotIn(f"{GRADE_HEADER}\n{selected}", body)
         self.assertLessEqual(len(selected) + 1 + len(passage["table_header"]), MAX_PASSAGE_CHARS)
 
+    def test_tied_excerpt_prefers_the_exact_requested_decision_phrase(self):
+        setup = "Permit inspection procedure for tray routing. Inspect the tray label during continued service."
+        overview = setup + " Retain the blank version."
+        rule = "For continued suspension, follow the permit inspection procedure and use the violet tray."
+        (self.corpus / "guide.txt").write_text(f"{setup}\n\n{overview}\n\n{rule}")
+        self.write_manifest(record("guide.txt", title="Permit inspection"))
+        question = "The permit tray routing was inspected. For continued suspension, what is the inspection procedure?"
+        result = retrieve(question, self.corpus)
+        anchor, = result["passages"]
+        self.assertEqual(anchor["text"], setup)
+        recovered, = practice_evidence.lookup_again(question, result, self.corpus, anchor["id"])
+        self.assertEqual(recovered["text"], rule)
 
 if __name__ == "__main__":
     unittest.main()

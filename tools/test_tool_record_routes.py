@@ -13,6 +13,7 @@ import unittest
 # Classifications are explanations of exceptions, never the reader population.
 EXCEPTIONS = {
     "adr_supersession_population.main": "maintainer classifications input",
+    "blind_practice.score": "learner-supplied private answer key, opened only after the saved batch has no pending items",
     "browser_tab_hook._load_tool_schemas": "installed tool schemas, outside run directories",
     "ci_event_scope.main": "external GitHub CI event payload, outside clinical run directories",
     "claude_output_access.main": "user settings",

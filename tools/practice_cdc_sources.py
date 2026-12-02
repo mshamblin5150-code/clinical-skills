@@ -14,7 +14,7 @@ import subprocess
 from artifact_lock import ArtifactBusy, hold
 from console_codec import require_python_floor, use_utf8
 from practice_evidence import MAX_FILE_BYTES, MAX_SOURCES
-from practice_evidence_snapshot import MAX_BYTES, SnapshotEntry, _atomic_write
+from practice_evidence_snapshot import MAX_BYTES, PRACTICE_MANIFEST_FILENAME, SnapshotEntry, _atomic_write
 from repo_root import ensure_outside_checkout, output_root
 
 
@@ -23,6 +23,11 @@ TETANUS = CDC + "/tetanus/hcp/clinical-guidance/index.html"
 STREP = CDC + "/group-a-strep/hcp/clinical-guidance/strep-throat.html"
 HEPB = CDC + "/hepatitis-b/hcp/vaccine-administration/index.html"
 REUSE = CDC + "/other/agencymaterials.html"
+DECLARED_LIMITS = (
+    "Only the listed CDC publisher pages and heading paths are captured.",
+    "The installer verifies heading, edition, and content digest and does not grade clinical decisions.",
+    "The approved passages stay in the private manifest with CDC attribution; the command takes no question text.",
+)
 VACCINATION = "Tetanus vaccination status evaluation"
 INDICATIONS = ("TIG assessment", "TIG prophylaxis indications")
 TESTING = ("Diagnosis", "Testing and diagnosis")
@@ -153,7 +158,7 @@ def materialize(root: Path, download: Callable[[str], str] = _download) -> list[
 
     destination = root.resolve()
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
-    manifest = destination / "manifest.json"
+    manifest = destination / PRACTICE_MANIFEST_FILENAME
     entries = [entry for entry, _ in captures]
     with hold(manifest, "refresh approved CDC practice references"):
         if root.is_symlink() or root.resolve() != destination:
@@ -189,7 +194,7 @@ def main() -> int:
         entries = materialize(root)
     except (ArtifactBusy, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(2, f"CDC practice references unavailable: {error}\n")
-    print(json.dumps({"manifest": str(root / "manifest.json"), "sections": len(entries), "sources": list(DOCUMENTS),
+    print(json.dumps({"manifest": str(root / PRACTICE_MANIFEST_FILENAME), "sections": len(entries), "sources": list(DOCUMENTS),
                       "observed": entries[0]["observed"], "reuse_notice": REUSE}, indent=2))
     return 0
 

@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from artifact_lock import ArtifactBusy, hold
+import artifact_lock_test_support  # noqa: F401
 import blind_practice as bp
 
 

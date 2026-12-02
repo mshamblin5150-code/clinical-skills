@@ -23,6 +23,7 @@ from console_codec import require_python_floor, use_utf8
 from repo_root import ensure_outside_checkout
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+PRACTICE_MANIFEST_FILENAME = "manifest.json"
 PUBLISHER = "www.uspreventiveservicestaskforce.org"
 AB_INDEX = f"https://{PUBLISHER}/uspstf/recommendation-topics/uspstf-a-and-b-recommendations"
 COPYRIGHT_NOTICE = f"https://{PUBLISHER}/uspstf/recommendation-topics/copyright-notice"
@@ -32,6 +33,11 @@ MAX_PAGES = 60
 MAX_BYTES = 2_000_000
 REQUEST_SECONDS = 12
 REFRESH_AFTER_DAYS = 30
+DECLARED_LIMITS = (
+    "Refresh selects a bounded set of public USPSTF final statements and compatible summary sections.",
+    "Publisher publication dates and observation dates describe captured passages and do not establish corpus completeness.",
+    "The command takes no question text and stores publisher copies only in a local noncommercial cache.",
+)
 
 
 class SnapshotEntry(TypedDict):
@@ -266,7 +272,7 @@ def materialize(root: Path, limit: int) -> dict[str, object]:
     if not 1 <= limit <= MAX_PAGES:
         raise ValueError(f"limit must be between 1 and {MAX_PAGES}")
     root = ensure_outside_checkout(root.resolve(), detail="Public snapshots stay outside worktrees.")
-    manifest = root / "manifest.json"
+    manifest = root / PRACTICE_MANIFEST_FILENAME
     _check_snapshot_destination(manifest)
     links = IndexLinks()
     unavailable_indexes = []

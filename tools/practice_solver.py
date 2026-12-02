@@ -132,6 +132,7 @@ class Packet:
     choices: dict[str, str]
     passages: dict[str, Passage]
     spans: dict[str, tuple[str, str]]
+    subject_scoped: bool = False
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,32 @@ def source_spans(passages: dict[str, Passage]) -> dict[str, tuple[str, str]]:
     return spans
 
 
+def named_subject(question: str, passages: dict[str, Passage]) -> dict[str, Passage]:
+    """Use an unambiguous title phrase as evidence of the named subject."""
+    if re.search(r"\b(?:compar\w*|contrast\w*|versus|vs|respectively|differentiate)\b", question, re.IGNORECASE):
+        return passages
+    words = re.findall(r"[a-z0-9]+", question.casefold())
+    phrases = {tuple(words[i:i + size]) for size in range(2, 6) for i in range(len(words) - size + 1)}
+    candidates = {}
+    for passage in passages.values():
+        title = re.findall(r"[a-z0-9]+", passage.title.casefold())[:5]
+        if not passage.primary or not title or len(title[0]) < 4 or title[0] in {
+            "clinical", "guideline", "guidance", "statement", "recommendation", "recommendations",
+        }:
+            continue
+        for size in range(len(title), 1, -1):
+            signature = tuple(title[:size])
+            if signature[-1] not in {"and", "at", "for", "from", "in", "of", "on", "or", "to", "the", "with"} and signature in phrases:
+                candidates[passage.id] = signature
+                break
+    if not candidates:
+        return passages
+    subject = max(candidates.values(), key=len)
+    if any(subject[:len(term)] != term for term in candidates.values()):
+        return passages
+    return {key: passage for key, passage in passages.items() if not passage.primary or key in candidates}
+
+
 def parse_packet(item: dict, evidence: dict) -> Packet:
     if not isinstance(item, dict) or not isinstance(evidence, dict):
         raise ValueError("The item and evidence must be objects.")
@@ -242,10 +269,13 @@ def parse_packet(item: dict, evidence: dict) -> Packet:
         passages[passage.id] = passage
     if sum(len(passage.text) for passage in passages.values()) > MAX_SOURCE_CHARS:
         raise ValueError("The supplied source text exceeds the solver bound.")
+    scoped = named_subject(question, passages)
+    subject_scoped = len(scoped) < len(passages)
+    passages = scoped
     spans = source_spans(passages)
-    if not any(passages[identifier].primary for identifier, _ in spans.values()):
+    if not subject_scoped and not any(passages[identifier].primary for identifier, _ in spans.values()):
         raise Unresolved("locator_only", PACKET_STATUSES["locator_only"])
-    return Packet(question, choices, passages, spans)
+    return Packet(question, choices, passages, spans, subject_scoped)
 
 
 def response_schema(packet: Packet, option_ids: list[str]) -> dict:
@@ -799,8 +829,9 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     source_task = ("Select the source on the requested decision across the stated age groups. A source can govern the "
                    "topic even when the age is unresolved. Use X when no source covers the decision." if uncertain_age else
                    "Select the source passage that governs this question. Use X if none has an applicable rule.")
+    headings = {"Source headings": {code: f"{p.title} ({p.section})" for code, p in primary.items()}} if packet.subject_scoped else {}
     source = ask("source_selector", source_task,
-                 "".join(primary) + "X", Question=packet.question, Sources=source_texts)
+                 "".join(primary) + "X", Question=packet.question, Sources=source_texts, **headings)
     if source == "X":
         if uncertain_age and len(primary) == 1:
             _, unresolved_age = age_scope(packet, next(iter(primary.values())), ask, stages)
@@ -991,6 +1022,8 @@ def open_reader(packet: Packet, sources: dict[str, str], port: int, timeout: flo
     if blind:
         prompt += " Read the passages independently and use your own wording for any supported answer."
     context = {"question": packet.question, "sources": sources}
+    if packet.subject_scoped:
+        context["source_headings"] = {key: f"{packet.passages[key].title} ({packet.passages[key].section})" for key in sources}
     if age_rules:
         context["source_rules_covering_all_possible_ages"] = age_rules
     if eligibility_rule:
@@ -1178,10 +1211,17 @@ def solve(item: dict, evidence: dict, *, use_microtasks: bool = True, clarify_mi
         return result("invalid_input", None, "The item, evidence, or local model settings are invalid.")
 
     if use_microtasks:
+        if packet.subject_scoped:
+            documents = {(p.url.partition("#")[0], p.version): p.id for p in packet.passages.values() if p.primary}
+            if len(documents) == 1:
+                stages.append({"stage": "named_subject", "governing_source": next(iter(documents.values()))})
         try:
             deadline = start + MAX_SOLVE_TIME
-            candidate = (solve_choices(packet, port, deadline, stages, clarify_missing_detail) if packet.choices
-                         else solve_open(packet, port, deadline, stages))
+            if any(packet.passages[identifier].primary for identifier, _ in packet.spans.values()):
+                candidate = (solve_choices(packet, port, deadline, stages, clarify_missing_detail) if packet.choices
+                             else solve_open(packet, port, deadline, stages))
+            else:
+                candidate = Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
         except Unresolved as failure:
             return result(failure.status, None, failure.reason)
         if candidate.status == "insufficient_evidence" and not candidate.citations:

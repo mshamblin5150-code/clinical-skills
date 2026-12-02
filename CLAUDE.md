@@ -3304,6 +3304,30 @@ Its output is guideline text, so standing rule 1 is not in play — but a recomm
 
 Covered by `tools/test_guidelines_recs.py`, which builds synthetic tables in that file and **opens no PDF** — the precedence tests install a stub under the name `extract` imports, so they run identically on a machine with PyMuPDF and one without. **Two things it does read from the tree, and both are there because a synthetic test cannot see them**: the committed curated table, which this parser refusing would be a 90-document coverage hole every synthetic test stayed green over, and `curated_rows_for` with nothing stubbed, since every other test replaces the cache and the whole limb could otherwise be wired to a file that does not exist. **No count of rows or documents is asserted there** — those are pinned against the artifact in `tools/test_guideline_sheets.py`, and a second copy is #143.
 
+### Blind practice evidence and ledger
+
+The [blind-practice skill](skills/blind-practice/SKILL.md) routes authorized unkeyed batches to
+`tools/blind_practice.py`. Its `run` and `resume` commands save one outcome per item in a private
+SQLite ledger. `report`, `review`, and `history` read saved outcomes without starting inference.
+`score` opens the learner's separate key only after the batch has no pending items.
+`tools/practice_solver.py` can read one item and evidence packet from standard input for diagnosis.
+Its JSON status distinguishes an accepted answer from an unresolved decision even when the command
+can report either successfully.
+
+`tools/practice_opencode.py --paste` stages the batch in a fresh local OpenCode session. The bridge
+also supports reading an exact eligible native session and message. Both routes display the saved
+ledger from the terminal under the same batch contract.
+
+`tools/practice_evidence_snapshot.py --refresh-public` refreshes selected USPSTF passages in a
+local cache. `tools/practice_cdc_sources.py` installs selected CDC passages in the private default
+practice source directory. Both use the practice passage manifest owned by `practice_evidence_snapshot`.
+The extracted guideline corpus has a separate manifest owned by `guidelines_manifest`. The
+[practice evidence guide](reference/blind-practice-sources.md) records publisher access and source setup.
+
+The command and evidence boundaries are in `blind_practice.DECLARED_LIMITS`,
+`practice_evidence.DECLARED_LIMITS`, `practice_evidence_snapshot.DECLARED_LIMITS`,
+`practice_cdc_sources.DECLARED_LIMITS`, and `practice_opencode.DECLARED_LIMITS`.
+
 ### UpToDate evidence store
 
 The live drug route retains rendered title/article/version HTML after every adult and

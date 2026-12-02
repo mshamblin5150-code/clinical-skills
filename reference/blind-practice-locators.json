@@ -35,7 +35,7 @@
     "url": "https://www.uspreventiveservicestaskforce.org/uspstf/recommendation/hepatitis-b-virus-infection-in-pregnant-women-screening",
     "authorities": ["uspstf", "us preventive services task force", "u s preventive services task force", "united states preventive services task force"],
     "terms": ["hepatitis b", "hepb", "hbv"],
-    "decision_terms": ["screen", "screening", "screened", "test", "testing", "hbsag", "serology"],
+    "decision_terms": ["screen", "screening", "screened", "test", "testing", "hbsag", "hepatitis b surface antigen", "serology", "triple panel"],
     "population_terms": ["pregnant", "pregnancy", "prenatal", "antenatal"],
     "excluded_population_terms": ["not pregnant", "not currently pregnant", "non pregnant", "nonpregnant"],
     "access": "Read the pregnancy recommendation and the clinician summary on test timing, including prior vaccination and prior testing."
@@ -47,7 +47,7 @@
     "url": "https://www.uspreventiveservicestaskforce.org/uspstf/recommendation/hepatitis-b-virus-infection-screening",
     "authorities": ["uspstf", "us preventive services task force", "u s preventive services task force", "united states preventive services task force"],
     "terms": ["hepatitis b", "hepb", "hbv"],
-    "decision_terms": ["screen", "screening", "screened", "test", "testing", "hbsag", "serology"],
+    "decision_terms": ["screen", "screening", "screened", "test", "testing", "hbsag", "hepatitis b surface antigen", "serology", "triple panel"],
     "access": "Open the recommendation for nonpregnant adolescents and adults and confirm the issuing body's increased-risk criteria."
   },
   {
@@ -57,7 +57,7 @@
     "url": "https://www.cdc.gov/hepatitis-b/hcp/diagnosis-testing/index.html",
     "authorities": ["cdc", "centers for disease control and prevention", "u s centers for disease control and prevention"],
     "terms": ["hepatitis b", "hepb", "hbv"],
-    "decision_terms": ["screen", "screening", "screened", "test", "testing", "hbsag", "serology"],
+    "decision_terms": ["screen", "screening", "screened", "test", "testing", "hbsag", "hepatitis b surface antigen", "serology", "triple panel"],
     "access": "Open the CDC testing recommendations for the relevant population. The approved CDC practice-source setup includes vaccine eligibility and does not include this separate testing document."
   },
   {
