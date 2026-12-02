@@ -30,6 +30,11 @@ KEY_LINE = re.compile(
 
 ANNOTATED_CHOICE = re.compile(r"(?:\(correct(?: answer)?\)|\[correct(?: answer)?\]|[✓✔✅])\s*$", re.I)
 SOURCE_GAPS = {"no_match", "locator_only", "access_failure", "insufficient_evidence"}
+DECLARED_LIMITS = (
+    "A saved ledger result covers the supplied batch and locally available evidence.",
+    "Independent local agreement and an exact citation are checks on the decision, not a guarantee that it is clinically correct.",
+    "Score compares saved answers to a separately supplied key by exact text and cannot adjudicate equivalent short answers.",
+)
 
 
 def parse_items(raw):
@@ -189,7 +194,8 @@ def runtime_identity():
 
     identity = {"model": MODEL, "files": {
         name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-        for name in ("practice_solver.py", "practice_numbers.py", "practice_age_rows.py", "practice_strength.py")
+        for name in ("blind_practice.py", "practice_evidence.py", "practice_solver.py", "practice_numbers.py",
+                     "practice_age_rows.py", "practice_strength.py", "practice_scope.py")
     }}
     port = int(os.environ.get("PRACTICE_SOLVER_PORT", "1234"))
     try:
@@ -208,7 +214,60 @@ def runtime_identity():
     return identity
 
 
-def run(path, items, source_root, reopen, retrieve, solve, *, pending_only=False, changed=False, progress=None, runtime=None):
+def inference_packet(packet, source_root):
+    if source_root is not None:
+        return packet
+    return {**{k: v for k, v in packet.items() if k != "locators"},
+            "passages": [p for p in packet["passages"] if p["primary"] or p.get("url")]}
+
+
+def document_edition(passage):
+    return passage["url"].partition("#")[0], passage.get("version")
+
+
+def decide(item, packet, source_root, solve, lookup):
+    result = checked_result(item, packet, solve(item, inference_packet(packet, source_root)))
+    if lookup is None or result["status"] not in {
+        "insufficient_evidence", "unsupported_citation", "verifier_disagreement",
+        "distractor_conflict", "permutation_disagreement",
+    }:
+        return result
+
+    primaries = {p["id"]: p for p in packet["passages"] if p["primary"]}
+    stages = result.get("metrics", {}).get("stages", [])
+    governing = (stage.get("governing_source") for stage in reversed(stages))
+    source = next((key for key in governing if key in primaries), None)
+    documents = {document_edition(p) for p in primaries.values()}
+    if source is None and len(documents) == 1:
+        source = next(iter(primaries))
+    if source is None:
+        return result
+
+    scope = document_edition(primaries[source])
+    new = [p for p in lookup(item["question"], packet, source_root, source) if document_edition(p) == scope]
+    followup = {"source": source, "status": "no_new_passage" if primaries[source].get("document_digest")
+                else "no_verified_document"}
+    result["lookup"] = followup
+    if not new:
+        return result
+    augmented = {**packet, "passages": [*packet["passages"], *new]}
+    second = checked_result(item, augmented, solve(item, inference_packet(augmented, source_root)))
+    followup.update(status="still_unresolved", decision_status=second["status"],
+                    evidence_digest=second["evidence_digest"], retrieved_ids=[p["id"] for p in new],
+                    metrics=second.get("metrics", {}))
+    new_ids = set(followup["retrieved_ids"]) - primaries.keys()
+    if second["status"] in {"answered", "missing_detail", "conflicting_guidance", "clinical_insufficient_evidence"} and any(
+        citation["id"] in new_ids for citation in second["citations"]
+    ) and all(document_edition(citation) == scope for citation in second["citations"]):
+        followup.update(status="recovered", initial_status=result["status"], metrics=result.get("metrics", {}))
+        result = second
+        result["evidence_digest"] = packet_digest(packet)
+        result["lookup"] = followup
+    return result
+
+
+def run(path, items, source_root, reopen, retrieve, solve, *, pending_only=False, changed=False, progress=None,
+        runtime=None, lookup=None):
     path = ledger_path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with hold(path, "blind practice batch"):
@@ -254,11 +313,7 @@ def run(path, items, source_root, reopen, retrieve, solve, *, pending_only=False
                 if (changed and key not in reopen and row.get("evidence_digest") == packet_digest(packet)
                         and row.get("runtime") == runtime):
                     continue
-                inference = packet
-                if source_root is None:
-                    inference = {k: v for k, v in packet.items() if k != "locators"}
-                    inference["passages"] = [p for p in packet["passages"] if p["primary"] or p.get("url")]
-                result = checked_result(item, packet, solve(item, inference))
+                result = decide(item, packet, source_root, solve, lookup)
                 if runtime is not None:
                     result["runtime"] = runtime
                 with db:
@@ -295,6 +350,13 @@ def render_summary(result):
                       str(item.get("answer") or item["status"].replace("_", " "))])
         if item.get("reason"):
             lines.append(item["reason"])
+        lookup = item.get("lookup", {}).get("status")
+        if lookup == "no_verified_document":
+            lines.append("No verified local copy was available for a same-document lookup.")
+        elif lookup == "no_new_passage":
+            lines.append("The same-document lookup found no new verified passage.")
+        elif lookup == "still_unresolved":
+            lines.append("The same-document lookup did not establish a decision.")
         for citation in item.get("citations", []):
             lines.append(f"{citation['title']}, {citation['section']} — {citation['url']}")
         for locator in item.get("locators", []):
@@ -346,7 +408,7 @@ def main(argv):
                 results = history_db.execute("SELECT result FROM attempts WHERE id=? ORDER BY seq", (args.item,))
                 result = {"id": args.item, "attempts": [json.loads(r[0]) for r in results]}
         else:
-            from practice_evidence import retrieve
+            from practice_evidence import lookup_again, retrieve
             from practice_solver import solve
             if args.command == "resume":
                 items = [{k:r[k] for k in ("id","question","choices")} for r in report(args.db)["items"]]
@@ -360,7 +422,8 @@ def main(argv):
 
             decide = partial(solve, clarify_missing_detail=args.clarify)
             result = run(db, items, args.sources, getattr(args, "recheck", []), retrieve, decide,
-                         changed=getattr(args, "changed", False), progress=progress, runtime=runtime_identity())
+                         changed=getattr(args, "changed", False), progress=progress, runtime=runtime_identity(),
+                         lookup=lookup_again)
         if getattr(args, "format", "json") == "text":
             print(render_summary(result))
         else:

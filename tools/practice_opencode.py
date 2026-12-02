@@ -26,6 +26,10 @@ MAX_TRANSCRIPT_BYTES = 4_000_000
 MAX_BATCH_BYTES = 1_000_000
 LOCAL_PROVIDER = "lmstudio"
 CLINICAL_AGENT = "clinical-skills"
+DECLARED_LIMITS = (
+    "The bridge stages or selects one exact authorized batch in local OpenCode and does not grant assistant execution.",
+    "The terminal result comes from a saved private ledger readback, not from the native chat response.",
+)
 
 
 def _identifier(value: str, prefix: str) -> str:

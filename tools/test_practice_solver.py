@@ -69,6 +69,289 @@ def model_server(replies, model="openai/gpt-oss-20b"):
 
 
 class PracticeSolverTests(unittest.TestCase):
+    def test_explicit_absence_vetoes_wrong_context_in_both_formats(self):
+        rule = "For fixtures with a leak, skip testing and use the violet tray."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        for choices in ([], ["Skip testing", "Test routinely"]):
+            item = {**ITEM, "question": "The fixture has no leak. For routine operation, should it be tested?", "choices": choices}
+            with self.subTest(choices=choices), model_server([]) as requests:
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["answer"], result["citations"]), ("insufficient_evidence", None, []))
+            self.assertEqual(requests, [])
+    def test_an_outside_age_rule_cannot_prove_a_negative_answer_in_either_format(self):
+        row = "Summary | Children aged 8 to 18 years: Use the violet marker. Grade: B"
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": row}]}
+        question = "A child attends a seven-year visit. Which decision applies to the violet marker?"
+        for choices in ([], ["Avoid all violet markers", "Use violet markers"]):
+            with self.subTest(choices=choices), model_server([]) as requests:
+                result = solve_current({**ITEM, "question": question, "choices": choices}, packet)
+            self.assertEqual((result["status"], result["answer"], result["citations"]), ("insufficient_evidence", None, []))
+            self.assertEqual(requests, [])
+
+    def test_genuine_in_age_negative_is_eligible_in_both_formats(self):
+        row = "For children age 7 or younger, do not use violet markers."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": row}]}
+        question = "A child attends a seven-year visit. Which decision applies to the violet marker?"
+        for choices, replies in (
+            ([], ["Avoid violet markers.", "Do not use violet markers.", "Y", "A"]),
+            (["Avoid violet markers", "Use violet markers"], ["A", "A", "Y", "A", "B", "N", "Z"]),
+        ):
+            with self.subTest(choices=choices), model_server(replies):
+                result = solve_current({**ITEM, "question": question, "choices": choices}, packet)
+            self.assertEqual((result["status"], result["citations"]), ("answered", ["protocol"]))
+            self.assertEqual(result["reason"], row)
+
+    def test_issuer_prefixed_title_survives_subject_narrowing_for_a_named_issuer(self):
+        annual = "When an amber marker fixture is active, the Association recommends an annual inspection."
+        biennial = "When an amber marker fixture is active, the Board recommends a biennial inspection."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "association", "text": annual,
+             "title": "Amber Marker Inspections: Association Schedule", "url": "https://association.example/amber"},
+            {**PRIMARY_PASSAGE, "id": "board", "text": biennial,
+             "title": "Board Amber Marker: Inspection Schedule", "url": "https://board.example/amber"},
+            {**PRIMARY_PASSAGE, "id": "unrelated", "title": "Green Fixtures: Inspection Schedule"},
+        ]}
+        item = {**ITEM, "question": "An amber marker fixture is active. Which interval is recommended specifically by the Board?",
+                "choices": ["Annual inspection", "Biennial inspection"]}
+        with model_server(["B", "A", "Y", "B", "A", "N", "Y"]) as requests:
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("answered", "Biennial inspection", ["board"]))
+        payload = requests[0][1]["messages"][1]["content"]
+        self.assertIn("Board Amber Marker: Inspection Schedule", payload)
+        self.assertNotIn(RULE, payload)
+
+    def test_explicit_joint_authority_schedule_preserves_proven_conflict(self):
+        first = "For active amber marker fixtures, the association recommends annual inspection."
+        second = "For active amber marker fixtures, the board recommends biennial inspection."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "association", "text": first,
+             "title": "Amber Marker Inspections", "url": "https://association.example/amber"},
+            {**PRIMARY_PASSAGE, "id": "board", "text": second,
+             "title": "Board Amber Marker: Inspection Schedule", "url": "https://board.example/amber"},
+        ]}
+        item = {**ITEM, "question": "An amber marker is active. Which inspection interval is consistent with both published schedules?"}
+        with model_server(["X", "C", "A", "A", "Y"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["citations"]), ("conflicting_guidance", ["association", "board"]))
+        self.assertIn(first, result["reason"])
+        self.assertIn(second, result["reason"])
+
+    def test_word_boundaries_and_short_subtype_stop_a_wrong_subject_in_both_formats(self):
+        marker_c = "When an amber C permit remains active, send it to the violet tray."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "B", "url": "https://example.test/amber-b",
+             "title": "Amber B Permit: Routing", "text": "Send amber B permits to the yellow tray."},
+            {**PRIMARY_PASSAGE, "id": "C", "url": "https://example.test/amber-c",
+             "title": "Amber C Permit: Routing", "text": marker_c},
+        ]}
+        question = "The amber C permit is active; an amber BC permit is also recorded. Which tray should we use?"
+        for choices, replies in (
+            (["Violet tray", "Yellow tray"], ["A", "A", "Y", "A", "B", "N", "Z"]),
+            ([], ["Violet tray.", "The violet tray.", "Y", "A"]),
+        ):
+            with self.subTest(choices=choices), model_server(replies) as requests:
+                result = solve_current({**ITEM, "question": question, "choices": choices}, packet)
+            self.assertEqual((result["status"], result["citations"]), ("answered", ["C"]))
+            self.assertIn("Amber C Permit: Routing", requests[0][1]["messages"][1]["content"])
+            self.assertNotIn("yellow tray.", requests[0][1]["messages"][1]["content"])
+
+    def test_explicit_comparison_keeps_both_retrieved_subjects(self):
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "B", "title": "Amber B Permit: Routing"},
+            {**PRIMARY_PASSAGE, "id": "C", "title": "Amber C Permit: Routing",
+             "url": "https://example.test/amber-c"},
+        ]}
+        with model_server(["X", "X"]) as requests:
+            solve_current({**ITEM, "question": "Compare routing for amber B permits versus amber C permits."}, packet)
+        self.assertIn('"B"', requests[0][1]["messages"][1]["content"])
+
+    def test_named_subject_without_governing_passage_anchors_bounded_lookup_in_both_formats(self):
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "B", "url": "https://example.test/amber-b",
+             "title": "Amber B Permit: Routing", "text": "Send amber B permits to the yellow tray."},
+            {**PRIMARY_PASSAGE, "id": "C", "url": "https://example.test/amber-c",
+             "title": "Amber C Permit: Routing", "text": "The routing guide contains a tray index."},
+        ]}
+        for choices, replies in (([], ["UNSUPPORTED", "UNSUPPORTED"]), (["Violet tray", "Yellow tray"], ["X", "X"])):
+            with self.subTest(choices=choices), model_server(replies):
+                result = solve_current({**ITEM, "question": "Where does the amber C permit go?", "choices": choices}, packet)
+            self.assertEqual((result["status"], result["citations"]), ("insufficient_evidence", []))
+            self.assertEqual(result["metrics"]["stages"][0]["governing_source"], "C")
+            self.assertNotIn("Amber B", result["reason"])
+
+    def test_inconclusive_selected_document_does_not_cite_an_unrelated_scope(self):
+        scope = "This guide does not cover copper lamp storage."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "title": "Copper lamp storage guide", "text": "The storage chart is maintained separately."},
+            {**PRIMARY_PASSAGE, "id": "shipping", "title": "Copper lamp shipping guide", "text": scope,
+             "url": "https://example.test/shipping"},
+        ]}
+        item = {**ITEM, "question": "Which copper lamp storage tray is allowed?"}
+        with model_server(["A", "X", "X"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["citations"]), ("insufficient_evidence", []))
+        self.assertIn("Copper lamp storage guide", result["reason"])
+        self.assertNotIn("shipping", result["reason"])
+        self.assertNotIn(scope, result["reason"])
+
+    def test_inconclusive_selected_document_can_still_report_proven_cross_document_conflict(self):
+        other_rule = "When the fixture flag is active, the simulator assigns the green marker."
+        packet = {**EVIDENCE, "passages": [
+            PRIMARY_PASSAGE,
+            {**PRIMARY_PASSAGE, "id": "other", "text": other_rule, "url": "https://example.test/other"},
+        ]}
+        with model_server(["A", "X", "C", "A", "A", "Y"]):
+            result = solve_current(ITEM, packet)
+        self.assertEqual((result["status"], result["citations"]), ("conflicting_guidance", ["protocol", "other"]))
+        self.assertIn(RULE, result["reason"])
+        self.assertIn(other_rule, result["reason"])
+
+    def test_ordinary_selector_preserves_prior_prompt_and_checks_same_document_sibling(self):
+        overview = "The intake form has a field named fixture flag."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "overview", "text": overview, "section": "Summary"},
+            PRIMARY_PASSAGE,
+            {**PRIMARY_PASSAGE, "id": "old", "text": "When the fixture flag is active, use green.", "version": "v3"},
+        ]}
+        with model_server(["A", "X", "A", "Y", "A", "B", "N", "Z"]) as requests:
+            result = solve_current(ITEM, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("answered", "Amber", ["protocol"]))
+        self.assertIn("Select the source passage that governs this question. Use X if none has an applicable rule.",
+                      requests[0][1]["messages"][0]["content"])
+        echoed = requests[2][1]["messages"][1]["content"]
+        self.assertIn(RULE, echoed)
+        self.assertNotIn("use green", echoed)
+
+    def test_missing_eligibility_result_is_grounded_in_the_governing_rule_in_both_formats(self):
+        overview = "Intake includes a visual inspection, with or without a calibration record."
+        rule = "Issue a permit only if the documented inspection result meets the acceptance criterion."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "overview", "text": overview, "section": "Methods overview"},
+            {**PRIMARY_PASSAGE, "id": "governing", "text": rule, "section": "Eligibility"},
+            {**PRIMARY_PASSAGE, "id": "other-edition", "text": "Issue every permit without a result.",
+             "version": "separate edition"},
+        ]}
+        for question in ("The inspection was ordered but the result is missing. What firm permit disposition is supported already?",
+                         "The inspection result hasn’t come back. What permit action should we take?"):
+            for choices in ([], ["Issue the permit regardless of the result", "Decline the permit"]):
+                with self.subTest(choices=choices, question=question), model_server(["A", "B", "M"]) as requests:
+                    result = solve_current({**ITEM, "question": question, "choices": choices}, packet)
+                self.assertEqual((result["status"], result["answer"], result["citations"]),
+                                 ("missing_detail", None, ["governing"]))
+                self.assertIn(rule, result["reason"])
+                self.assertNotIn(overview, result["reason"])
+                self.assertEqual(len(requests), 3)
+                self.assertNotIn("without a result", json.dumps(requests[1]))
+
+    def test_range_straddling_different_age_rules_asks_for_age_and_attests_both(self):
+        before = "For applicants ages 50 to 74, use the standard review queue."
+        after = "For applicants age 75 and older, use the expedited review queue."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": f"{before} {after}"}]}
+        item = {**ITEM, "question": "The intake estimates age somewhere from 72 to 78. Which review queue applies?",
+                "choices": ["Standard review queue", "Expedited review queue"]}
+        with model_server(["A", "D"]) as requests:
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("missing_detail", None, ["protocol"]))
+        self.assertIn("confirmed age", result["reason"])
+        self.assertIn(before, result["reason"])
+        self.assertIn(after, result["reason"])
+        self.assertEqual(len(requests), 2)
+
+    def test_verbose_overview_cannot_crowd_out_a_sibling_eligibility_passage(self):
+        rule = "Use the audited queue only if the clearance result is positive."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "text": " ".join(f"Overview item {i}." for i in range(27))},
+            {**PRIMARY_PASSAGE, "id": "governing", "text": rule},
+        ]}
+        item = {**ITEM, "question": "The clearance result hasn’t come back. Which queue applies?"}
+        with model_server(["A", "B", "M"]) as requests:
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["citations"]), ("missing_detail", ["governing"]))
+        self.assertIn(rule, requests[1][1]["messages"][1]["content"])
+
+    def test_age_coverage_cannot_borrow_a_rule_from_a_different_edition(self):
+        before = "For applicants ages 70 to 74, use the standard review queue."
+        after = "For applicants age 75 and older, use the expedited review queue."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "text": before},
+            {**PRIMARY_PASSAGE, "id": "past", "version": "v3", "text": after},
+        ]}
+        for choices in ([], ["Standard review queue", "Expedited review queue"]):
+            item = {**ITEM, "question": "Age from 74 to 75. Which queue?", "choices": choices}
+            with self.subTest(choices=choices), model_server(["A"]) as requests:
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["citations"]), ("insufficient_evidence", ["protocol"]))
+            self.assertNotIn(after, result["reason"])
+            self.assertEqual(len(requests), 1)
+
+    def test_acceptance_attests_both_age_coverage_and_eligibility_in_each_format(self):
+        age_rule_text = "For applicants age under 75, use the standard review queue."
+        extra = "Use the standard review queue for applicants with valid intake clearance."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "text": age_rule_text},
+            {**PRIMARY_PASSAGE, "id": "clearance", "section": "Eligibility", "text": extra},
+        ]}
+        for choices, replies in (
+            (["Standard review queue", "Expedited review queue"], ["A", "B", "G", "Y", "B", "A", "N", "Y"]),
+            ([], ["A", "B", "G", "Standard review queue", "Use the standard review queue.", "Y", "A"]),
+        ):
+            item = {**ITEM, "question": "Age from 72 to 74. Intake clearance is valid; the desk number is missing. Which queue?",
+                    "choices": choices}
+            with self.subTest(choices=choices), model_server(replies) as requests:
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["citations"]), ("answered", ["protocol", "clearance"]))
+            self.assertEqual(result["reason"], f"{age_rule_text}\n{extra}")
+            if choices:
+                critic = requests[-2][1]["messages"][1]["content"]
+                self.assertIn("Other sources: " + json.dumps({"A": age_rule_text}), critic)
+
+    def test_descriptive_excerpt_cannot_establish_a_missing_prerequisite(self):
+        overview = "The intake form lists the green stamp and the violet tray."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": overview}]}
+        for choices, replies in (([], ["MISSING", "MISSING"]), (["Violet", "Amber"], ["X", "M"])):
+            item = {**ITEM, "question": "A specimen has a green stamp. Which tray applies?", "choices": choices}
+            with self.subTest(choices=choices), model_server(replies) as requests:
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["citations"]), ("insufficient_evidence", []))
+            self.assertEqual(len(requests), 2)
+
+    def test_short_answer_range_and_unknown_age_both_stop_on_distinct_policies(self):
+        before = "For applicants age under 75, use the standard review queue."
+        after = "For applicants age 75 and older, use the expedited review queue."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": f"{before} {after}"}]}
+        for question in ("Age from 74 to 75. Which queue?", "The applicant's confirmed age is unknown. Which queue?"):
+            with self.subTest(question=question), model_server(["A", "D"]):
+                result = solve_current({**ITEM, "question": question, "choices": []}, packet)
+            self.assertEqual((result["status"], result["answer"]), ("missing_detail", None))
+            self.assertTrue(result["reason"].endswith(f"{before}\n{after}"))
+
+    def test_range_wholly_in_one_group_keeps_normal_answer_verification(self):
+        before = "For applicants age under 75, use the standard review queue."
+        after = "For applicants age 75 and older, use the expedited review queue."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": f"{before} {after}"}]}
+        for bounds, answer, rule, replies in (
+            ("72 to 74", "Standard review queue", before, ["A", "Y", "B", "A", "N", "Y"]),
+            ("75 to 78", "Expedited review queue", after, ["A", "Y", "A", "B", "N", "Z"]),
+        ):
+            item = {**ITEM, "question": f"Age from {bounds}. Which queue?",
+                    "choices": ["Standard review queue", "Expedited review queue"]}
+            with self.subTest(bounds=bounds), model_server(replies):
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["answer"], result["reason"]), ("answered", answer, rule))
+
+    def test_same_recommendation_across_age_groups_does_not_manufacture_a_split(self):
+        before = "For applicants ages 50 to 74, use the standard review queue."
+        after = "For applicants age 75 and older, use the standard review queue."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": f"{before} {after}"}]}
+        item = {**ITEM, "question": "Age from 74 to 75. Which queue?", "choices": []}
+        with model_server(["A", "Use the standard review queue.", "The standard review queue.", "Y", "A"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["reason"]),
+                         ("answered", "Use the standard review queue.", f"{before}\n{after}"))
+
     def test_closed_elapsed_threshold_can_establish_that_an_action_is_not_due(self):
         rule = "For eligible operators, renew the permit once the latest inspection is at least ten years old."
         item = {**ITEM, "question": "An eligible operator had the latest inspection seven years ago. Is renewal required today?",
@@ -318,15 +601,15 @@ class PracticeSolverTests(unittest.TestCase):
     def test_missing_mismatched_or_ambiguous_age_row_stops_without_answering(self):
         first = "Operators aged 40 to 49 years | Use the intake protocol. | A"
         overlap = "Operators aged 41 to 47 years | Use the fallback protocol. | B"
-        cases = [("A 51-year-old operator?", first), ("An operator whose age is unstated?", first),
-                 ("A 45-year-old operator?", f"{first}\n{overlap}")]
-        for question, text in cases:
+        cases = [("A 51-year-old operator?", first, []), ("An operator whose age is unstated?", first, ["A"]),
+                 ("A 45-year-old operator?", f"{first}\n{overlap}", ["A"])]
+        for question, text, replies in cases:
             item = {**ITEM, "question": question, "choices": ["Grade A", "Grade B"]}
             evidence = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": text, "table_header": GRADE_HEADER}]}
-            with self.subTest(question=question), model_server(["A"]) as requests:
+            with self.subTest(question=question), model_server(replies) as requests:
                 result = solve_current(item, evidence)
             self.assertEqual((result["status"], result["answer"], result["citations"]), ("insufficient_evidence", None, []))
-            self.assertEqual(len(requests), 1)
+            self.assertEqual(len(requests), len(replies))
 
     def test_oversized_table_row_is_never_split_into_a_witness(self):
         text = "Population | Recommendation | Grade\nRegistry staff | " + ("Long condition. " * 50) + "| Amber"

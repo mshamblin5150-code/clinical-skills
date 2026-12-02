@@ -25,7 +25,8 @@ FILLER = frozenset("a an the or of and for on in at is are was were has have if 
 SMALL_CARDINALS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
                    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
 TENS = ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
-DURATION_NUMBER = rf"{NUMBER}|\b(?:(?:{'|'.join(TENS)})(?:[ \-\u2010\u2011](?:{'|'.join(SMALL_CARDINALS[1:10])}))?|{'|'.join(SMALL_CARDINALS)})\b"
+SPELLED_CARDINAL = rf"\b(?:(?:{'|'.join(TENS)})(?:[ \-\u2010\u2011](?:{'|'.join(SMALL_CARDINALS[1:10])}))?|{'|'.join(SMALL_CARDINALS)})\b"
+DURATION_NUMBER = rf"{NUMBER}|{SPELLED_CARDINAL}"
 ELAPSED = re.compile(rf"(?P<value>{DURATION_NUMBER})\s+(?P<unit>days?|weeks?|months?|years?)\s+ago\b", re.I)
 ELAPSED_MINIMUM = re.compile(
     rf"\b(?:at least|no less than)\s+(?P<value>{DURATION_NUMBER})\s+(?P<unit>days?|weeks?|months?|years?)\s+(?:ago|old)\b", re.I,
@@ -48,7 +49,7 @@ def _unit(text: str) -> str:
     return unit.removesuffix("s")
 
 
-def _duration(value: str) -> Decimal:
+def number_value(value: str) -> Decimal:
     if value[0].isdigit():
         return Decimal(value)
     first, *rest = re.split(r"[ \-\u2010\u2011]", value.casefold())
@@ -82,7 +83,7 @@ def elapsed_below_minimum(question: str, witness: str) -> str | None:
     if (VAGUE.search(clause + trailing) or UNCERTAIN_ELAPSED.search(clause + trailing)
             or BOUND.search(clause) or PARTIAL_ELAPSED.search(clause)):
         return None
-    elapsed, minimum = _duration(points[0]["value"]), _duration(bound["value"])
+    elapsed, minimum = number_value(points[0]["value"]), number_value(bound["value"])
     if elapsed >= minimum:
         return None
     return f"{elapsed} {unit}s is less than {minimum} {unit}s. The source's stated minimum elapsed interval has not been reached."

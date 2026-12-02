@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import date
+from itertools import pairwise
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from subprocess import SubprocessError
 from typing import Literal, TypedDict
@@ -27,6 +28,7 @@ import guidelines_currency
 import guidelines_search
 from practice_age_rows import GRADE_HEADER, select_age_row
 import practice_evidence_snapshot
+from practice_scope import absent_context, contradicts_context
 from repo_root import output_root
 
 MAX_PASSAGES = 4
@@ -35,9 +37,34 @@ MAX_QUESTION_CHARS = 8_000
 MAX_FILE_BYTES = 1_000_000
 MAX_SOURCES = 128
 MAX_LOCATORS = 3
+MAX_LOOKUP_FILES = 12
+MAX_LOOKUP_PASSAGES = 2
+DECLARED_LIMITS = (
+    "Retrieval ranks bounded available passages; a missing passage is not a clinical evidence verdict.",
+    "Publisher metadata and threshold locators do not establish primary support.",
+    "Follow-up reads one unchanged manifest document and edition within the original source set.",
+)
 LOCATOR_REGISTRY = "reference/blind-practice-locators.json"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORD = re.compile(r"[a-z\d]+")
+ISSUER_ORIGINS = {
+    "cdc": {"cdc.gov"},
+    "centers for disease control and prevention": {"cdc.gov"},
+    "nice": {"nice.org.uk"},
+    "national institute for health and care excellence": {"nice.org.uk"},
+    "uspstf": {"uspreventiveservicestaskforce.org"},
+    "us preventive services task force": {"uspreventiveservicestaskforce.org"},
+    "u s preventive services task force": {"uspreventiveservicestaskforce.org"},
+    "united states preventive services task force": {"uspreventiveservicestaskforce.org"},
+    "fda": {"fda.gov", "accessdata.fda.gov"},
+    "food and drug administration": {"fda.gov", "accessdata.fda.gov"},
+    "acc": {"acc.org", "jacc.org"},
+    "american college of cardiology": {"acc.org", "jacc.org"},
+    "aha": {"heart.org", "ahajournals.org"},
+    "american heart association": {"heart.org", "ahajournals.org"},
+    "acc aha": {"acc.org", "jacc.org", "heart.org", "ahajournals.org"},
+    "aha acc": {"acc.org", "jacc.org", "heart.org", "ahajournals.org"},
+}
 STOP_WORDS = frozenset("""
     about after again also and are been before being but can could does during each
     first following from had has have her here him his how into its may most next
@@ -51,6 +78,8 @@ Status = Literal["primary_evidence", "locator_only", "access_failure", "no_match
 
 class PassageTableContext(TypedDict, total=False):
     table_header: str
+    lookup_origin: str
+    document_digest: str
 
 
 class Passage(PassageTableContext):
@@ -86,10 +115,22 @@ class Retrieval(RetrievalLocators):
 
 
 @dataclass(frozen=True)
-class LocatorMatch:
+class LocatorRule:
     locator: OfficialLocator
     topic_phrases: tuple[str, ...]
-    authority_named: bool
+    authorities: tuple[str, ...]
+    decisions: tuple[str, ...]
+    fallback: tuple[str, ...]
+    populations: tuple[str, ...]
+    excluded_populations: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class LocatorScope:
+    matches: tuple[LocatorRule, ...] = ()
+    routed_urls: frozenset[tuple[str, str]] = frozenset()
+    named: bool = False
+    issuer_hosts: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -131,6 +172,7 @@ class DocumentMatch:
     terms: dict[str, int]
     excerpt: str
     excerpt_matches: int
+    digest: str
     table_header: str | None = None
 
 
@@ -161,15 +203,69 @@ def _phrases(values: object) -> tuple[str, ...]:
     return tuple(phrase for phrase in phrases if phrase.strip())
 
 
-def _official_locators(question: str) -> list[LocatorMatch]:
+def _contains(phrases: tuple[str, ...], text: str) -> bool:
+    return any(phrase in text for phrase in phrases)
+
+
+def _locator_url(value: str) -> tuple[str, str]:
+    parsed = urlsplit(value)
+    return (parsed.hostname or "").removeprefix("www."), parsed.path.rstrip("/")
+
+
+def _locator_group(rule: LocatorRule) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    return _locator_url(rule.locator["url"])[0], rule.topic_phrases, rule.decisions
+
+
+def _requested_issuers(question: str, rules: list[LocatorRule]) -> tuple[frozenset[str], bool]:
+    clauses = re.split(r"(?<!\b[a-z]\.)(?<=[.!?])\s+|[;,\n]+|\b(?:but|yet)\b", question.strip(), flags=re.IGNORECASE)
+    available = {alias: set(hosts) for alias, hosts in ISSUER_ORIGINS.items()}
+    for rule in rules:
+        host = _locator_url(rule.locator["url"])[0]
+        for alias in rule.authorities:
+            available.setdefault(alias.strip(), set()).add(host)
+    text = _phrase_text(question)
+    mentioned = [hosts for alias, hosts in available.items() if f" {alias} " in text]
+    joint = re.search(r"\bboth\s+(?:published\s+)?(?:schedules|sources|issuers|authorities|guidelines)\b", question, re.I)
+    comparison = any(
+        re.search(r"\b(?:compare|contrast|versus|respectively)\b", clause, re.IGNORECASE)
+        for clause in clauses
+    )
+    if joint or comparison:
+        distinct = any(left.isdisjoint(right) for i, left in enumerate(mentioned) for right in mentioned[i + 1:])
+        return (frozenset().union(*mentioned) if distinct else frozenset()), True
+    for clause in reversed(clauses):
+        text = _phrase_text(clause)
+        selected = set()
+        for alias, hosts in available.items():
+            qualified = re.search(
+                rf"\b(?:according to|under|per|specifically by|recommended by|supported by|based on|"
+                rf"does|do|would|which|what) (?:the )?{re.escape(alias)}\b",
+                text,
+            )
+            if qualified and not re.search(
+                r"\b(?:previously|previous|historically|formerly|used to|last year)\b|\b(?:not|rather than)\s*$",
+                text[:qualified.start()],
+            ):
+                selected.update(hosts)
+        if selected:
+            return frozenset(selected), False
+    final = _phrase_text(clauses[-1])
+    selected = {host for alias, hosts in available.items() if final.startswith(f" {alias} ") for host in hosts}
+    if clauses[-1].endswith("?") and not re.search(r"\b(?:previously|historically|formerly|used to|last year)\b", final):
+        return frozenset(selected), False
+    return frozenset(), False
+
+
+def _official_locators(question: str, *, use_topics: bool = True) -> LocatorScope:
     try:
         rows = json.loads(_read(REPO_ROOT, LOCATOR_REGISTRY))
     except (OSError, RuntimeError, ValueError):
-        return []
+        rows = []
     if not isinstance(rows, list) or len(rows) > MAX_SOURCES:
-        return []
+        rows = []
     text = _phrase_text(question)
-    matches: list[tuple[int, LocatorMatch]] = []
+    request = _phrase_text(re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1])
+    rules: list[LocatorRule] = []
     seen: set[str] = set()
     for row in rows:
         if not isinstance(row, dict):
@@ -181,33 +277,64 @@ def _official_locators(question: str) -> list[LocatorMatch]:
                 fields[key] = value.strip()
         if len(fields) != 5 or fields["id"] in seen or not _source_url(fields["url"]).startswith("https://"):
             continue
-        phrases = _phrases(row.get("terms"))
-        score = max((len(phrase.split()) for phrase in phrases if phrase in text), default=0)
-        if score:
-            seen.add(fields["id"])
-            locator: OfficialLocator = {
-                "id": fields["id"], "title": fields["title"], "section": fields["section"],
-                "url": fields["url"], "access": fields["access"],
-            }
-            named = any(phrase in text for phrase in _phrases(row.get("authorities")))
-            matches.append((score, LocatorMatch(locator, phrases, named)))
-    ranked = heapq.nlargest(MAX_LOCATORS, matches, key=lambda match: (match[1].authority_named, match[0]))
-    return [record for _, record in ranked]
+        seen.add(fields["id"])
+        locator: OfficialLocator = {
+            "id": fields["id"], "title": fields["title"], "section": fields["section"],
+            "url": fields["url"], "access": fields["access"],
+        }
+        rules.append(LocatorRule(locator, _phrases(row.get("terms")), _phrases(row.get("authorities")),
+                                 _phrases(row.get("decision_terms")), _phrases(row.get("fallback_terms")),
+                                 _phrases(row.get("population_terms")), _phrases(row.get("excluded_population_terms"))))
+    hosts, comparison = _requested_issuers(question, rules)
+    if comparison:
+        return LocatorScope(issuer_hosts=hosts)
+    absences = absent_context(question)
+    topical = [rule for rule in rules if use_topics and _contains(rule.topic_phrases, text)
+               and not contradicts_context(absences, rule.locator["title"], rule.locator["section"])]
+    if not topical:
+        return LocatorScope(issuer_hosts=hosts)
+    decision_text = request if any(_contains(rule.decisions, request) for rule in topical) else text
+    has_decision = any(_contains(rule.decisions, decision_text) for rule in topical)
+    routed = frozenset(_locator_url(rule.locator["url"]) for rule in topical if rule.decisions)
+    named = len(hosts) == 1 and any(_locator_url(rule.locator["url"])[0] in hosts for rule in topical)
+    eligible = [rule for rule in topical if (
+        not rule.decisions or _contains(rule.decisions, decision_text)
+        or (not has_decision and _contains(rule.fallback, text))
+    ) and (not rule.populations or _contains(rule.populations, text))
+        and not _contains(rule.excluded_populations, text)
+        and (not hosts or _locator_url(rule.locator["url"])[0] in hosts)]
+    specific = {_locator_group(rule) for rule in eligible if rule.populations}
+    matches = (rule for rule in eligible if rule.populations or _locator_group(rule) not in specific)
+    ranked = heapq.nlargest(MAX_LOCATORS, matches, key=lambda rule: max(
+        len(phrase.split()) for phrase in rule.topic_phrases if phrase in text
+    ))
+    return LocatorScope(tuple(ranked), routed, named, hosts)
 
 
-def _document_url(value: str) -> tuple[str, str]:
-    parsed = urlsplit(value)
-    return (parsed.hostname or "").removeprefix("www."), parsed.path.rstrip("/")
+def _document_url(value: str) -> str:
+    return value.partition("#")[0]
 
 
-def _in_locator_scope(passage: Passage, matches: list[LocatorMatch]) -> bool:
-    if not passage["primary"] or not matches:
+def _in_locator_scope(passage: Passage, scope: LocatorScope) -> bool:
+    if not passage["primary"]:
         return True
-    named_urls = {_document_url(match.locator["url"]) for match in matches if match.authority_named}
-    if named_urls:
-        return _document_url(passage["url"]) in named_urls
+    url = _locator_url(passage["url"])
+    if scope.issuer_hosts:
+        parsed = urlsplit(passage["url"])
+        try:
+            if parsed.scheme != "https" or parsed.port not in {None, 443} or url[0] not in scope.issuer_hosts or not passage["version"]:
+                return False
+        except ValueError:
+            return False
+    matched_urls = {_locator_url(rule.locator["url"]) for rule in scope.matches}
+    if scope.named or url in scope.routed_urls:
+        return url in matched_urls
+    if not scope.matches or url in matched_urls:
+        return True
+    metadata = _phrase_text(f"{passage['title']} {passage['topic']} {passage['section']}")
     text = _phrase_text(f"{passage['title']} {passage['topic']} {passage['section']} {passage['text']}")
-    return any(phrase in text for match in matches for phrase in match.topic_phrases)
+    return any(_contains(rule.topic_phrases, metadata) and _contains(rule.decisions, metadata)
+               if rule.decisions else _contains(rule.topic_phrases, text) for rule in scope.matches)
 
 
 def _read(root: Path, relative: str) -> str:
@@ -232,7 +359,7 @@ def _read(root: Path, relative: str) -> str:
                 data = stream.read(MAX_FILE_BYTES + 1)
     else:
         path = (root / location).resolve()
-        if not path.is_relative_to(root) or not path.is_file():
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
             raise ValueError("source path is unavailable or outside the corpus")
         with path.open("rb") as stream:
             data = stream.read(MAX_FILE_BYTES + 1)
@@ -289,12 +416,24 @@ def _excerpt_score(text: str, query: set[str]) -> tuple[int, int]:
     return len(meaningful), len(overlap)
 
 
+def _requested_pairs(text: str) -> set[tuple[str, str]]:
+    words = WORD.findall(text.casefold())
+    return {(left, right) for left, right in pairwise(words)
+            if len(left) >= 4 and len(right) >= 4 and left not in STOP_WORDS and right not in STOP_WORDS}
+
+
+def _decision_excerpt_score(text: str, query: set[str], requested: set[tuple[str, str]]) -> tuple[int, int, int]:
+    meaningful, overlap = _excerpt_score(text, query)
+    return meaningful, len(_requested_pairs(text) & requested) if requested else 0, overlap
+
+
 def _manifest_candidates(
     root: Path, question: str, issues: set[str], *, public_snapshot: bool = False, verified_local: bool = False,
+    within: tuple[str, str] | None = None, exclude: frozenset[str] = frozenset(),
 ) -> Iterator[tuple[tuple[float, int], Passage]]:
     try:
         root = root.resolve()
-        entries = json.loads(_read(root, "manifest.json"))
+        entries = json.loads(_read(root, practice_evidence_snapshot.PRACTICE_MANIFEST_FILENAME))
         if not isinstance(entries, list) or len(entries) > MAX_SOURCES:
             raise ValueError("manifest must be a bounded array")
     except (OSError, RuntimeError, ValueError):
@@ -303,8 +442,10 @@ def _manifest_candidates(
         return
 
     query = set(WORD.findall(question.casefold()))
+    requested = _requested_pairs(re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1]) if within else set()
     documents: list[DocumentMatch] = []
     blocked_topic_matches = 0
+    matched_files = 0
     document_frequency: Counter[str] = Counter()
     for entry in entries:
         try:
@@ -312,8 +453,12 @@ def _manifest_candidates(
         except ValueError:
             issues.add("manifest_entry_invalid")
             continue
-        if source is None:
+        if source is None or (within is not None and (not source.primary or (_document_url(source.url), source.version) != within)):
             continue
+        matched_files += 1
+        if within is not None and matched_files > MAX_LOOKUP_FILES:
+            issues.add("document_lookup_bound_exceeded")
+            return
         try:
             text = _read(root, source.path)
         except (OSError, RuntimeError, ValueError):
@@ -321,12 +466,13 @@ def _manifest_candidates(
             if source.primary:
                 blocked_topic_matches = max(blocked_topic_matches, len(set(_words(source.topic)) & query))
             continue
+        digest = hashlib.sha256(text.encode()).hexdigest()
         if public_snapshot or (verified_local and source.primary) or "observed" in entry or "sha256" in entry:
             try:
                 observed = date.fromisoformat(entry["observed"])
                 if not 0 <= (date.today() - observed).days <= practice_evidence_snapshot.REFRESH_AFTER_DAYS:
                     raise ValueError("publisher snapshot is outside its refresh interval")
-                if hashlib.sha256(text.encode()).hexdigest() != entry["sha256"]:
+                if digest != entry["sha256"]:
                     raise ValueError("publisher snapshot changed after capture")
             except (KeyError, TypeError, ValueError):
                 issues.add("local_source_unverified" if verified_local else "snapshot_unverified")
@@ -338,15 +484,16 @@ def _manifest_candidates(
         tokens = WORD.findall(f"{source.title} {source.topic} {text}".casefold())
         matching = Counter(word for word in tokens if word in query)
         document_frequency.update(matching.keys())
-        excerpt = max(_chunks(text), key=lambda chunk: _excerpt_score(chunk, query), default="")
+        excerpt = max((chunk for chunk in _chunks(text) if chunk not in exclude),
+                      key=lambda chunk: _decision_excerpt_score(chunk, query, requested), default="")
         table_header = None
         if public_snapshot and source.section == "Recommendation Summary":
             age_row = select_age_row(question, text)
-            if age_row and len(age_row) + 1 + len(GRADE_HEADER) <= MAX_PASSAGE_CHARS:
+            if age_row and age_row not in exclude and len(age_row) + 1 + len(GRADE_HEADER) <= MAX_PASSAGE_CHARS:
                 excerpt = age_row
                 table_header = GRADE_HEADER
         excerpt_matches = _excerpt_score(excerpt, query)[0]
-        documents.append(DocumentMatch(source, len(tokens), dict(matching), excerpt, excerpt_matches, table_header))
+        documents.append(DocumentMatch(source, len(tokens), dict(matching), excerpt, excerpt_matches, digest, table_header))
 
     if not documents:
         return
@@ -361,6 +508,15 @@ def _manifest_candidates(
         word: math.log1p((len(documents) - count + 0.5) / (count + 0.5))
         for word, count in document_frequency.items()
     }
+    origin = "publisher_snapshot" if public_snapshot else "approved_local" if verified_local else "explicit_manifest"
+    grouped: dict[tuple[str, str], list[tuple[str, ...]]] = {}
+    for row in documents:
+        source = row.source
+        if source.primary:
+            key = (_document_url(source.url), source.version)
+            grouped.setdefault(key, []).append((source.path, source.section, source.title, source.edition_observed, row.digest))
+    fingerprints = {key: hashlib.sha256(json.dumps(sorted(values), ensure_ascii=False).encode()).hexdigest()
+                    for key, values in grouped.items()}
     for document in sorted(documents, key=lambda item: item.source.path):
         if not document.excerpt_matches:
             continue
@@ -375,7 +531,39 @@ def _manifest_candidates(
                 continue
             score += math.fsum(weights[word] for word in topic_words if word in weights)
         if score:
-            yield (score, document.excerpt_matches), document.source.passage(document.excerpt, document.table_header)
+            source = document.source
+            passage = source.passage(document.excerpt, document.table_header)
+            if source.primary:
+                passage["lookup_origin"] = origin
+                passage["document_digest"] = fingerprints[(_document_url(source.url), source.version)]
+            yield (score, document.excerpt_matches), passage
+
+
+def lookup_again(question: str, packet: Retrieval, source_root: Path | None, source_id: str) -> list[Passage]:
+    """Return new bounded excerpts from the same unchanged authorized document and edition."""
+    anchor = next((p for p in packet["passages"] if p["primary"] and p["id"] == source_id), None)
+    if anchor is None or not anchor.get("document_digest") or not anchor["version"]:
+        return []
+    origin = anchor.get("lookup_origin")
+    if source_root is not None:
+        if origin != "explicit_manifest":
+            return []
+        root = source_root
+    elif origin == "publisher_snapshot":
+        root = practice_evidence_snapshot.snapshot_root()
+    elif origin == "approved_local":
+        root = output_root() / "practice-sources"
+        if root.is_symlink():
+            return []
+    else:
+        return []
+    within = (_document_url(anchor["url"]), anchor["version"])
+    exclude = frozenset(p["text"] for p in packet["passages"] if (_document_url(p["url"]), p["version"]) == within)
+    issues: set[str] = set()
+    candidates = _manifest_candidates(root, question[:MAX_QUESTION_CHARS], issues, public_snapshot=origin == "publisher_snapshot",
+                                      verified_local=origin == "approved_local", within=within, exclude=exclude)
+    ranked = heapq.nlargest(MAX_LOOKUP_PASSAGES, candidates, key=lambda candidate: candidate[0])
+    return [passage for _, passage in ranked if passage.get("document_digest") == anchor["document_digest"]]
 
 
 def _catalog_url(citation: str) -> str:
@@ -480,7 +668,7 @@ def retrieve(question: str, source_root: Path | None = None) -> Retrieval:
     """Return excerpts scoped to a question and any access issues observed."""
     question = question[:MAX_QUESTION_CHARS]
     words = _words(question)
-    locators = _official_locators(question) if source_root is None and words else []
+    scope = _official_locators(question, use_topics=source_root is None) if words else LocatorScope()
     issues: set[str] = set()
     if not words:
         candidates: Iterator[tuple[tuple[float, int], Passage]] = iter(())
@@ -488,18 +676,23 @@ def retrieve(question: str, source_root: Path | None = None) -> Retrieval:
         candidates = _repository_candidates(question, words, issues)
     else:
         candidates = _manifest_candidates(source_root, question, issues)
-    scoped = (candidate for candidate in candidates if _in_locator_scope(candidate[1], locators))
+    absences = absent_context(question)
+    scoped = (candidate for candidate in candidates if _in_locator_scope(candidate[1], scope) and (
+        not candidate[1]["primary"] or not contradicts_context(absences, candidate[1]["title"], candidate[1]["section"])
+    ))
     ranked = heapq.nlargest(MAX_PASSAGES, scoped, key=lambda candidate: (candidate[1]["primary"], candidate[0]))
     passages = [passage for _, passage in ranked]
+    if scope.issuer_hosts and not any(passage["primary"] for passage in passages):
+        issues.add("requested_issuer_evidence_unavailable")
     if any(passage["primary"] for passage in passages):
         status: Status = "primary_evidence"
-    elif passages or locators:
+    elif passages or scope.matches:
         status = "locator_only"
     elif issues:
         status = "access_failure"
     else:
         status = "no_match"
     result: Retrieval = {"status": status, "passages": passages, "issues": sorted(issues)}
-    if locators:
-        result["locators"] = [match.locator for match in locators]
+    if scope.matches:
+        result["locators"] = [match.locator for match in scope.matches]
     return result

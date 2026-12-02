@@ -1,0 +1,40 @@
+"""Keep recommendation conditions distinct from the scenario's stated facts."""
+
+import re
+
+
+ABSENT_CONTEXT = re.compile(
+    r"\b(?:no|without|denies|does not have)\s+(?:(?:a|an|any|the|current|active|recent|known)\s+)*"
+    r"(?P<context>[a-z]{4,})\b(?!\s+(?:that|which|requiring|meeting|except|other than)\b)", re.IGNORECASE,
+)
+TARGET_OPERATION = re.compile(
+    r"\b(?:screen(?:s|ed|ing)?|test(?:s|ed|ing)?|detect(?:s|ed|ing|ion)?)\b[^.!?;:\n|]{0,140}$",
+    re.IGNORECASE,
+)
+ESTABLISHED_RESULT = re.compile(r"\b(?:positive|confirmed)\s*$", re.IGNORECASE)
+
+
+def absent_context(question: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(
+        match["context"].casefold().removesuffix("s") for match in ABSENT_CONTEXT.finditer(question)
+        if match["context"].casefold() not in {
+            "current", "active", "recent", "known", "older", "younger", "earlier", "later", "more", "less", "fewer",
+        }
+    ))
+
+
+def contradicts_context(absences: tuple[str, ...], *source_fields: str) -> bool:
+    """Return whether a positive source scope depends on an expressly absent context."""
+    for context in absences:
+        scope = re.compile(
+            rf"\b(?P<relation>with|for|after|during|in the setting of)\s+(?:(?:a|an|any|all|the|current|active)\s+)*"
+            rf"{re.escape(context)}s?\b(?![- ](?:free|negative|absent)\b)", re.IGNORECASE,
+        )
+        for field in source_fields:
+            for match in scope.finditer(field):
+                prefix = field[:match.start()]
+                target = (match["relation"].casefold() == "for" and TARGET_OPERATION.search(prefix)
+                          and not ESTABLISHED_RESULT.search(prefix))
+                if not target:
+                    return True
+    return False

@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from artifact_lock import ArtifactBusy, hold
+import artifact_lock_test_support  # noqa: F401
 import blind_practice as bp
 
 
@@ -128,6 +129,56 @@ class PracticeBatch(unittest.TestCase):
             self.assertEqual([r["attempts"] for r in result["items"]], [1,2])
             with closing(sqlite3.connect(db)) as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM attempts").fetchone()[0], 3)
+
+    def test_followup_cannot_promote_a_decision_relying_on_a_different_document(self):
+        anchor = dict(id="anchor", primary=True, url="https://example.org/guide?edition=1",
+                      version="1", title="Guide", section="Overview", text="See the routing rule.")
+        other = {**anchor, "id": "other", "url": "https://example.org/guide?edition=2"}
+        fresh = {**anchor, "id": "fresh", "section": "Routing", "text": "Use the violet tray for marked specimens."}
+        packet = {"status": "primary_evidence", "passages": [anchor, other]}
+        def solve(item, evidence):
+            if len(evidence["passages"]) == 2:
+                return {"status": "insufficient_evidence", "metrics": {"stages": [{"governing_source": "anchor"}]}}
+            return {"status": "answered", "answer": "Violet tray", "citations": ["other", "fresh"]}
+        result = bp.decide({"id": "1", "question": "Where does the specimen go?", "choices": []},
+                           packet, None, solve, lambda *_: [fresh])
+        self.assertEqual((result["status"], result["lookup"]["status"]), ("insufficient_evidence", "still_unresolved"))
+
+    def test_one_lookup_can_change_a_decision_only_with_a_new_citation(self):
+        old = dict(id="old", primary=True, url="https://example.org/guide", title="Guide",
+                   version="1", section="Overview", text="Routing is described below.")
+        new = dict(old, id="new", section="Routing", text="Use the violet tray.")
+        packet = {"status": "primary_evidence", "passages": [old]}
+        for cited_id, initial in (("old", "insufficient_evidence"), ("new", "insufficient_evidence"),
+                                  ("new", "missing_detail")):
+            with self.subTest(cited_id=cited_id, initial=initial), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+                def retrieve(question, source_root):
+                    return packet
+                def lookup(question, observed, source_root, source_id):
+                    self.assertEqual(observed, packet)
+                    self.assertEqual(source_id, "old")
+                    calls.append("lookup")
+                    return [new]
+                def solve(item, evidence):
+                    calls.append("solve")
+                    if evidence["passages"] == [old]:
+                        return {"status": initial, "citations": ["old"]}
+                    self.assertEqual(evidence["passages"], [old, new])
+                    return {"status": "answered", "answer": "Violet tray", "citations": [cited_id]}
+
+                db = Path(tmp) / "ledger.db"
+                items = bp.parse_items("1. Where does the specimen go?")
+                row, = bp.run(db, items, None, (), retrieve, solve, lookup=lookup)["items"]
+                recovered = initial == "insufficient_evidence" and cited_id == "new"
+                self.assertEqual(row["status"], "answered" if recovered else initial)
+                if initial == "missing_detail":
+                    self.assertNotIn("lookup", row)
+                else:
+                    self.assertEqual(row["lookup"]["status"], "recovered" if recovered else "still_unresolved")
+                self.assertEqual(row["evidence_digest"], bp.packet_digest(packet))
+                bp.run(db, items, None, (), retrieve, solve, changed=True, lookup=lookup)
+                self.assertEqual(calls, ["solve"] if initial == "missing_detail" else ["solve", "lookup", "solve"])
 
     def test_concurrent_writer_leaves_the_ledger_intact(self):
         with tempfile.TemporaryDirectory() as tmp:
