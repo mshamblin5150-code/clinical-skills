@@ -66,6 +66,12 @@ MISSING_RULE = re.compile(
     rf"{CONDITIONAL.pattern}|\b(?:requir\w*|eligib\w*|qualif\w*|depend\w*|must|provided|subject to)\b",
     re.IGNORECASE,
 )
+QUANTITATIVE_INPUT = re.compile(
+    r"\b(?:amount|quantity|duration|dosage|dose|count|number|frequency|volume|concentration|total)\b", re.I,
+)
+NUMERIC_BOUND = re.compile(
+    r"(?:[<>≤≥]=?|(?:at least|at most|more than|less than|no more than|no less than)\s+)\s*\d", re.I,
+)
 PRIOR_ACTION = re.compile(
     r"\b(?:boosters?|renew(?:al|ing|ed)?|repeat(?:ed|ing)?|reissue(?:d)?|resubmit(?:ted)?|"
     r"follow[- ]up|(?:second|additional)\s+(?:dose|visit|attempt))\b", re.I,
@@ -629,6 +635,9 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         rf"{missing_result}|not\s+(?:describe|provided|stated|specified|recorded|reported|"
         r"disclosed|documented|known|available))\b", re.I,
     )
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", packet.question)
+    omissions = [sentence for sentence in sentences if len(sentence) <= 450 and omission_cue.search(sentence)][:4]
+    quantitative_omissions = [sentence for sentence in omissions if QUANTITATIVE_INPUT.search(sentence)]
 
     def explain_threshold_pair(decision: Decision, span_id: str, rule: str, omission: str) -> Decision:
         if not ELAPSED_MINIMUM.search(rule):
@@ -657,22 +666,24 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         reason = f"{omission}\nThe source gives two thresholds depending on that detail.\n{rule}\n{quote}\n{comparison}"
         return Decision(decision.status, None, reason, decision.citations, witnesses)
 
-    def prove_missing(passage: Passage | None, witness: tuple[str, str] | None = None) -> Decision:
+    def prove_missing(
+        passage: Passage | None, witness: tuple[str, str] | None = None, *, quantitative_only: bool = False,
+    ) -> Decision:
         fallback = Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
-        sentences = re.split(r"(?<=[.!?])\s+|\n+", packet.question)
-        omissions = [sentence for sentence in sentences if len(sentence) <= 450 and omission_cue.search(sentence)][:4]
+        possible_omissions = quantitative_omissions if quantitative_only else omissions
         try:
             if witness is None:
                 scope = (passage,) if passage else primary.values()
                 spans = [span for source in scope for span in relevant_witnesses(packet, source.id)]
-                named = re.search(rf"\b{missing_result}\b", omissions[0], re.I) if len(omissions) == 1 else None
+                named = re.search(rf"\b{missing_result}\b", possible_omissions[0], re.I) if len(possible_omissions) == 1 else None
                 if named:
                     terms = set(re.findall(r"\b\w{3,}\b", named["assessment"].casefold()))
                     gates = [span for span in spans if re.search(r"\b(?:if|unless|only when|only after)\b", span[1], re.I)
                              and len(terms & set(re.findall(r"\b\w{3,}\b", span[1].casefold()))) >= min(2, len(terms))]
                     if gates:
                         spans = gates
-                snippets = dict(zip(OPTION_LETTERS, (span for span in spans if MISSING_RULE.search(span[1]))))
+                snippets = dict(zip(OPTION_LETTERS, (span for span in spans if MISSING_RULE.search(span[1])
+                                                     and (not quantitative_only or NUMERIC_BOUND.search(span[1])))))
                 if not snippets:
                     return fallback
                 label = ask("missing_witness_selector", (
@@ -688,8 +699,8 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             span_id, condition = witness
             if not MISSING_RULE.search(condition):
                 return fallback
-            if len(omissions) > 1:
-                labels = dict(zip(OPTION_LETTERS, omissions))
+            if len(possible_omissions) > 1:
+                labels = dict(zip(OPTION_LETTERS, possible_omissions))
                 code = ask("missing_omission_selector", (
                     "Choose the sentence that explicitly leaves an input to the source rule unknown. Use X if none of "
                     "the omissions listed is an input to this rule."), "".join(labels) + "X", Question=packet.question,
@@ -698,7 +709,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                     return fallback
                 omission = labels[code]
             else:
-                omission = omissions[0] if omissions else None
+                omission = possible_omissions[0] if possible_omissions else None
             facts = comparisons(packet.question, condition)
             context = {"Comparison facts": facts} if facts else {}
             if omission is not None:
@@ -738,7 +749,16 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                 veto = ask("missing_known_fact_veto", compatibility_task, "AX",
                            Scenario=" ".join(known), Rule=condition, **context)
                 if veto == "X":
-                    return fallback
+                    if omission not in quantitative_omissions or not NUMERIC_BOUND.search(condition):
+                        return fallback
+                    stated = dict(zip(OPTION_LETTERS, known))
+                    if stated and ask("quantitative_known_conflict", (
+                        "Select the stated fact that directly contradicts a condition of the source rule even "
+                        "if the omitted quantity meets its threshold. Do not use an unknown fact as a contradiction. "
+                        "An age inside the stated range or an allowed alternative does not contradict the rule. "
+                        "Select X if no listed fact contradicts the rule."),
+                        "".join(stated) + "X", **{"Stated case facts": stated, "Source rule": condition, **context}) != "X":
+                        return fallback
         except Unresolved:
             return fallback
         if confirmed != "Y":
@@ -860,6 +880,10 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             _, unresolved_age = age_scope(packet, next(iter(primary.values())), ask, stages)
             if unresolved_age is not None:
                 return unresolved_age
+        if quantitative_omissions:
+            missing = prove_missing(None, quantitative_only=True)
+            if missing.status == "missing_detail":
+                return missing
         return abstain()
     passage = primary[source]
     stages[-1]["governing_source"] = passage.id

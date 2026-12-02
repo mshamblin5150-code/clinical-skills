@@ -357,6 +357,50 @@ class PracticeSolverTests(unittest.TestCase):
             result = solve_current(item, packet)
         self.assertEqual((result["status"], result["answer"]), ("answered", choice))
 
+    def test_omitted_quantity_with_a_governing_threshold_requires_a_stated_veto(self):
+        rule = "Use the audited review for active permits with at least 12 documented usage units."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        statement = "The import omits the amount and duration of use."
+        item = {**ITEM, "question": f"The permit is active. {statement} Which review is supported?",
+                "choices": ["Audited review", "Ordinary review"]}
+        for replies in (["A", "X", "M", "A", "Y", "X", "X"], ["X", "A", "Y", "A"]):
+            with self.subTest(replies=replies), model_server(replies):
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["answer"], result["citations"]),
+                             ("missing_detail", None, ["protocol"]))
+            self.assertIn(statement, result["reason"])
+            self.assertIn(rule, result["reason"])
+
+    def test_quantitative_omission_does_not_cite_an_unrelated_threshold(self):
+        rule = "Store a tank for at least 12 days in the equipment area."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        item = {**ITEM, "question": "The permit report omits the amount of use. Which permit review is supported?",
+                "choices": ["Audited review", "Ordinary review"]}
+        with model_server(["X", "X", "X"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("insufficient_evidence", None, []))
+
+    def test_known_quantity_can_establish_the_answer(self):
+        rule = "Use the audited review for active permits with at least 12 documented usage units."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        item = {**ITEM, "question": "The permit is active and has 15 documented usage units. Which review is supported?",
+                "choices": ["Audited review", "Ordinary review"]}
+        with model_server(CONFIRMED):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("answered", "Audited review", ["protocol"]))
+
+    def test_an_explicitly_conflicting_scope_still_vetoes_an_omitted_quantity(self):
+        rule = "Use the audited review for active permits with at least 12 documented usage units."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        item = {**ITEM, "question": "The permit is inactive. The import omits the amount of use. Which review is supported?",
+                "choices": ["Audited review", "Ordinary review"]}
+        with model_server(["A", "X", "M", "A", "Y", "X", "A"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("insufficient_evidence", None, []))
+
     def test_verbose_overview_cannot_crowd_out_a_sibling_eligibility_passage(self):
         rule = "Use the audited queue only if the clearance result is positive."
         packet = {**EVIDENCE, "passages": [
