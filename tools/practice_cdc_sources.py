@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 import hashlib
 from html.parser import HTMLParser
 import json
 from pathlib import Path
+import re
 import subprocess
 
 from artifact_lock import ArtifactBusy, hold
@@ -30,6 +31,9 @@ STROKE = CDC + "/stroke/signs-symptoms/index.html"
 LYME = CDC + "/lyme/hcp/diagnosis-testing/index.html"
 COVID = CDC + "/covid/hcp/clinical-care/outpatient-treatment.html"
 FLU = CDC + "/flu/hcp/antivirals/summary-clinicians.html"
+CHLAMYDIA = CDC + "/std/treatment-guidelines/chlamydia.htm"
+MEASLES = CDC + "/measles/hcp/clinical-overview/index.html"
+OUTPATIENT = CDC + "/antibiotic-use/hcp/clinical-care/adult-outpatient.html"
 REUSE = CDC + "/other/agencymaterials.html"
 DECLARED_LIMITS = (
     "Only the listed CDC publisher pages and heading paths are captured.",
@@ -45,6 +49,10 @@ SHINGLES_ROUTINE = "Routine recommendations"
 HCV_TESTS = "Recommended tests"
 HCV_ANTIBODY = (HCV_TESTS, "HCV antibody tests")
 HCV_RNA = (HCV_TESTS, "NAT testing for HCV RNA detection")
+CHLAMYDIA_ADULT = "Chlamydial Infection Among Adolescents and Adults"
+OUTPATIENT_SECTION = "Adult outpatient treatment recommendations"
+OUTPATIENT_CONDITIONS = ("Acute rhinosinusitis", "Acute uncomplicated bronchitis")
+OUTPATIENT_COLUMNS = ("Condition", "Epidemiology", "Diagnosis", "Management")
 DOCUMENTS = {
     TETANUS: ("Clinical Guidance for Wound Management to Prevent Tetanus", "tetanus wound booster TIG", (
         ("Wound assessment and care", "Assessment"),
@@ -111,12 +119,25 @@ DOCUMENTS = {
         ("Priority Groups for Antiviral Treatment of Influenza", "Antiviral Drug Options"),
         ("Treatment Considerations for Patients Hospitalized with Suspected or Confirmed Influenza",),
     )),
+    CHLAMYDIA: ("Chlamydial Infections", "chlamydia chlamydial infection STI follow-up treatment retest pregnancy", (
+        (CHLAMYDIA_ADULT, "Other Management Considerations"),
+        (CHLAMYDIA_ADULT, "Follow-Up"),
+        (CHLAMYDIA_ADULT, "Special Considerations", "Pregnancy"),
+    )),
+    MEASLES: ("Clinical Overview of Measles", "measles rash clinical recognition reporting isolation management", (
+        ("Key points",), ("Clinical features",), ("Patient management", "Isolation"), ("Patient management", "Antibiotics"),
+    )),
+    OUTPATIENT: ("Outpatient Clinical Care for Adults", "adult outpatient acute rhinosinusitis bronchitis antibiotic", tuple(
+        (OUTPATIENT_SECTION, condition, column)
+        for condition in OUTPATIENT_CONDITIONS for column in OUTPATIENT_COLUMNS[2:]
+    )),
 }
 
 
 class PublisherSections(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, *, legacy: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        self.legacy = legacy
         self.title = ""
         self.version = ""
         self.in_main = False
@@ -127,6 +148,9 @@ class PublisherSections(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         fields = dict(attrs)
+        if self.legacy and tag == "span" and fields.get("id") == "last-reviewed-date":
+            self.blocks.append((tag, [], 0))
+            return
         if tag == "main":
             self.in_main = True
         if not self.in_main:
@@ -134,9 +158,11 @@ class PublisherSections(HTMLParser):
         classes = (fields.get("class") or "").split()
         if tag == "time" and "cdc-page-title-bar__item--date" in classes:
             self.version = (fields.get("datetime") or "")[:10]
-        if tag == "div" and (self.content_depth or fields.get("id") == "content"):
+        if tag == "div" and (self.content_depth or fields.get("id") == "content" or self.legacy and "syndicate" in classes):
             self.content_depth += 1
-        prose = tag in {"p", "li"} or tag == "div" and ("cdc-callout__content" in classes or "callout-desc" in classes)
+        prose = tag in {"p", "li"} or tag == "div" and (
+            "cdc-callout__content" in classes or "callout-desc" in classes or self.legacy and "card-header" in classes
+        )
         level = int(tag[1]) if tag in {"h2", "h3", "h4"} else 0
         if "cdc-callout__heading" in classes or tag == "h2" and "accordion-header" in classes:
             level = 4
@@ -161,9 +187,69 @@ class PublisherSections(HTMLParser):
         heading = " ".join("".join(fragments).replace("\u200e", "").split())
         if tag == "h1":
             self.title = heading
+        elif tag == "span":
+            self.version = datetime.strptime(heading, "%B %d, %Y").date().isoformat()
         elif level:
             self.headings = {n: value for n, value in self.headings.items() if n < level}
             self.headings[level] = heading
+
+
+class OutpatientTable(HTMLParser):
+    """Read the two approved condition rows with their original column boundaries."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.caption = ""
+        self.rows: list[list[list[str]]] = []
+        self.parts: dict[tuple[str, ...], list[list[str]]] = {}
+        self.in_table = False
+        self.capture: str | None = None
+        self.fragments: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "table":
+            self.in_table = True
+            self.caption = ""
+            self.rows = []
+        elif not self.in_table:
+            return
+        elif tag == "tr":
+            self.rows.append([])
+        elif tag == "caption" or tag in {"th", "td"} and self.rows:
+            self.capture = tag
+            self.fragments = []
+        elif self.capture and tag in {"p", "li", "br"}:
+            self.fragments.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self.capture:
+            self.fragments.append(data.replace("\n", " ").replace("\r", " "))
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.capture is not None and tag == self.capture:
+            lines = [" ".join(line.split()) for line in "".join(self.fragments).splitlines()]
+            lines = [line for line in lines if line]
+            if tag == "caption":
+                self.caption = " ".join(lines)
+            else:
+                self.rows[-1].append(lines)
+            self.capture = None
+        elif tag == "table":
+            self.in_table = False
+            if self.caption != "Adult Treatment Recommendations":
+                return
+            if self.parts or not self.rows or tuple(" ".join(cell) for cell in self.rows[0]) != OUTPATIENT_COLUMNS:
+                raise ValueError("CDC adult outpatient table columns could not be verified.")
+            for row in self.rows[1:]:
+                if len(row) != len(OUTPATIENT_COLUMNS):
+                    raise ValueError("CDC adult outpatient treatment row has unexpected columns.")
+                condition = re.sub(r"[ ,\d]+$", "", " ".join(row[0]))
+                if condition in OUTPATIENT_CONDITIONS:
+                    for label, lines in zip(OUTPATIENT_COLUMNS[2:], row[2:], strict=True):
+                        key = (OUTPATIENT_SECTION, condition, label)
+                        if key in self.parts:
+                            raise ValueError("CDC adult outpatient treatment row is repeated.")
+                        self.parts[key] = [[line] for line in lines]
 
 
 def _download(url: str) -> str:
@@ -197,11 +283,17 @@ def materialize(root: Path, download: Callable[[str], str] = _download) -> list[
     observed = date.today()
     captures: list[tuple[SnapshotEntry, bytes]] = []
     for url, (title, topic, sections) in DOCUMENTS.items():
-        parser = PublisherSections()
-        parser.feed(download(url))
+        page = download(url)
+        parser = PublisherSections(legacy=url == CHLAMYDIA)
+        parser.feed(page)
         parser.close()
         if parser.title != title or not parser.version or date.fromisoformat(parser.version) > observed:
             raise ValueError(f"CDC title or edition could not be verified: {url}")
+        if url == OUTPATIENT:
+            table = OutpatientTable()
+            table.feed(page)
+            table.close()
+            parser.parts.update(table.parts)
         for headings in sections:
             section = " — ".join(headings)
             lines = [" ".join("".join(block).split()) for block in parser.parts.get(headings, [])]
@@ -232,7 +324,7 @@ def materialize(root: Path, download: Callable[[str], str] = _download) -> list[
         for entry, content in captures:
             _atomic_write(destination / entry["path"], content)
         notice = ("Source: CDC. Use of these materials does not imply endorsement by CDC, ATSDR, HHS, "
-                  f"or the United States Government. Reuse notice: {REUSE}\n"
+                  f"or the United States Government. The material is available at no charge on the CDC website. Reuse notice: {REUSE}\n"
                   + "\n".join(DOCUMENTS) + "\n")
         _atomic_write(destination / "CDC-ATTRIBUTION.txt", notice.encode("utf-8"))
         _atomic_write(manifest, encoded_manifest)

@@ -22,6 +22,9 @@ STROKE = "https://www.cdc.gov/stroke/signs-symptoms/index.html"
 LYME = "https://www.cdc.gov/lyme/hcp/diagnosis-testing/index.html"
 COVID = "https://www.cdc.gov/covid/hcp/clinical-care/outpatient-treatment.html"
 FLU = "https://www.cdc.gov/flu/hcp/antivirals/summary-clinicians.html"
+CHLAMYDIA = "https://www.cdc.gov/std/treatment-guidelines/chlamydia.htm"
+MEASLES = "https://www.cdc.gov/measles/hcp/clinical-overview/index.html"
+OUTPATIENT = "https://www.cdc.gov/antibiotic-use/hcp/clinical-care/adult-outpatient.html"
 NEGATIVE_RULE = "Record the marked example result in the group A strep negative RADT fixture."
 LATER_SECTION = "Do not include this unrelated resource paragraph."
 
@@ -123,10 +126,64 @@ def pages() -> dict[str, str]:
             <h2>Treatment Considerations for Patients Hospitalized with Suspected or Confirmed Influenza</h2>
             <p>Fixture hospital treatment.</p>
         """),
+        CHLAMYDIA: """<main><div class="syndicate"><h1 id="content">Chlamydial Infections</h1>
+            <h2>Chlamydial Infection Among Adolescents and Adults</h2>
+            <h3>Other Management Considerations</h3><p>Fixture chlamydia counseling.</p>
+            <h3>Follow-Up</h3><p>Fixture clinical follow-up and retesting.</p>
+            <h3>Special Considerations</h3><h4>Pregnancy</h4><p>Fixture pregnancy follow-up.</p>
+            <div class="card"><div class="card-header">Fixture Pregnancy Schedule</div>
+            <div class="card-body"><p>Fixture special timing.</p></div></div>
+            <h4>HIV Infection</h4><p>Fixture other population.</p>
+            </div></main><span id="last-reviewed-date">July 22, 2021</span>""",
+        MEASLES: page("Clinical Overview of Measles", """
+            <h2>Key points</h2><p>Fixture reporting.</p>
+            <h2>Clinical features</h2><p>Fixture recognition.</p>
+            <h2>Patient management</h2><h3>Isolation</h3><p>Fixture protective isolation.</p>
+            <h3>Antibiotics</h3><p>Fixture treatment scope.</p>
+            <h2>Cause</h2><p>Unselected laboratory context.</p>
+        """),
+        OUTPATIENT: page("Outpatient Clinical Care for Adults", """
+            <h2>Adult outpatient treatment recommendations</h2>
+            <table><caption>Adult Treatment Recommendations</caption>
+            <tr><th>Condition</th><th>Epidemiology</th><th>Diagnosis</th><th>Management</th></tr>
+            <tr><td>Acute rhinosinusitis<span>1</span></td><td>Fixture epidemiology.</td>
+            <td><p>Fixture rhinosinusitis criteria.</p></td><td><ul><li>Fixture rhinosinusitis management.</li></ul></td></tr>
+            <tr><td>Acute uncomplicated bronchitis<span>2</span></td><td>Fixture epidemiology.</td>
+            <td><p>Fixture bronchitis criteria.</p></td><td><p>Fixture bronchitis management.</p></td></tr></table>
+        """),
     }
 
 
 class ApprovedCDCReferenceTests(unittest.TestCase):
+    def test_broad_gap_materialization_keeps_table_conditions_and_legacy_sections_separate(self):
+        with tempfile.TemporaryDirectory() as stage:
+            root = Path(stage)
+            captures = practice_cdc_sources.materialize(root, pages().__getitem__)
+            table = next(row for row in captures if row["url"] == OUTPATIENT
+                         and row["section"].endswith("Acute rhinosinusitis — Diagnosis"))
+            self.assertEqual((root / table["path"]).read_text(), f'{table["section"]}\nFixture rhinosinusitis criteria.\n')
+            pregnancy = next(row for row in captures if row["url"] == CHLAMYDIA and row["section"].endswith("Pregnancy"))
+            body = (root / pregnancy["path"]).read_text()
+            self.assertEqual(pregnancy["version"], "2021-07-22")
+            self.assertIn("Fixture Pregnancy Schedule\nFixture special timing.", body)
+            self.assertNotIn("Fixture other population.", body)
+            self.assertEqual({row["section"] for row in captures if row["url"] == MEASLES},
+                             {"Key points", "Clinical features", "Patient management — Isolation", "Patient management — Antibiotics"})
+
+    def test_adult_outpatient_column_reordering_preserves_previous_manifest(self):
+        with tempfile.TemporaryDirectory() as stage:
+            root = Path(stage)
+            original = pages()
+            practice_cdc_sources.materialize(root, original.__getitem__)
+            manifest = root / "manifest.json"
+            saved = manifest.read_bytes()
+            changed = {**original, OUTPATIENT: original[OUTPATIENT].replace(
+                "<th>Diagnosis</th><th>Management</th>", "<th>Management</th><th>Diagnosis</th>"
+            )}
+            with self.assertRaisesRegex(ValueError, "table columns could not be verified"):
+                practice_cdc_sources.materialize(root, changed.__getitem__)
+            self.assertEqual(manifest.read_bytes(), saved)
+
     def test_cdc_hepatitis_c_install_retains_the_distinct_reactive_antibody_recommendation(self):
         with tempfile.TemporaryDirectory() as stage:
             root = Path(stage)

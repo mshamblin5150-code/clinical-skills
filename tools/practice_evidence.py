@@ -65,6 +65,10 @@ ISSUER_ORIGINS = {
     "acc aha": {"acc.org", "jacc.org", "heart.org", "ahajournals.org"},
     "aha acc": {"acc.org", "jacc.org", "heart.org", "ahajournals.org"},
 }
+ISSUER_QUESTION_MODIFIERS = (
+    "applicable|appropriate|current|definite|definitive|exact|explicit|initial|latest|"
+    "official|preferred|relevant|routine|specific|unconditional|usual"
+)
 STOP_WORDS = frozenset("""
     about after again also and are been before being but can could does during each
     first following from had has have her here him his how into its may most next
@@ -238,8 +242,9 @@ def _requested_issuers(question: str, rules: list[LocatorRule]) -> tuple[frozens
         selected = set()
         for alias, hosts in available.items():
             qualified = re.search(
-                rf"\b(?:according to|under|per|specifically by|recommended by|supported by|based on|"
-                rf"does|do|would|which|what) (?:the )?{re.escape(alias)}\b",
+                rf"\b(?:(?:according to|under|per|specifically by|recommended by|supported by|based on|"
+                rf"does|do|would) |(?:which|what) (?:(?:{ISSUER_QUESTION_MODIFIERS}) ){{0,3}})"
+                rf"(?:the )?{re.escape(alias)}\b",
                 text,
             )
             if qualified and not re.search(
@@ -664,6 +669,32 @@ def _repository_candidates(
         yield score, source.passage(f"Threshold coverage for {entry.topic}: {entry.state}.")
 
 
+def _rank_default(
+    candidates: list[tuple[tuple[float, int], Passage]], request: str,
+) -> list[tuple[tuple[float, int], Passage]]:
+    ranked = heapq.nlargest(MAX_PASSAGES, candidates, key=lambda candidate: (candidate[1]["primary"], candidate[0]))
+    terms = {word for word in _words(request) if len(word) >= 4 and not word.isdecimal()}
+    heading_documents: dict[str, set[str]] = {}
+    witnesses: list[tuple[tuple[float, int], Passage, set[str], int]] = []
+    for score, passage in candidates:
+        if not passage["primary"]:
+            continue
+        headings = terms.intersection(_words(f"{passage['title']} {passage['section']}"))
+        for word in headings:
+            heading_documents.setdefault(word, set()).add(_document_url(passage["url"]))
+        excerpt = terms.intersection(_words(passage["text"]))
+        if len(excerpt) >= 2 and headings & excerpt:
+            witnesses.append((score, passage, headings & excerpt, len(excerpt)))
+    distinct = {word for word, documents in heading_documents.items() if len(documents) == 1}
+    grounded = [(score, passage, len(anchors & distinct), overlap)
+                for score, passage, anchors, overlap in witnesses if anchors & distinct]
+    selected = {passage["id"] for _, passage in ranked}
+    if grounded and not any(passage["id"] in selected for _, passage, _, _ in grounded):
+        score, passage, _, _ = max(grounded, key=lambda row: (row[2], row[3], row[0]))
+        ranked[-1:] = [(score, passage)]
+    return ranked
+
+
 def retrieve(question: str, source_root: Path | None = None) -> Retrieval:
     """Return excerpts scoped to a question and any access issues observed."""
     question = question[:MAX_QUESTION_CHARS]
@@ -680,7 +711,11 @@ def retrieve(question: str, source_root: Path | None = None) -> Retrieval:
     scoped = (candidate for candidate in candidates if _in_locator_scope(candidate[1], scope) and (
         not candidate[1]["primary"] or not contradicts_context(absences, candidate[1]["title"], candidate[1]["section"])
     ))
-    ranked = heapq.nlargest(MAX_PASSAGES, scoped, key=lambda candidate: (candidate[1]["primary"], candidate[0]))
+    if source_root is None:
+        request = re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1]
+        ranked = _rank_default(list(scoped), request)
+    else:
+        ranked = heapq.nlargest(MAX_PASSAGES, scoped, key=lambda candidate: (candidate[1]["primary"], candidate[0]))
     passages = [passage for _, passage in ranked]
     if scope.issuer_hosts and not any(passage["primary"] for passage in passages):
         issues.add("requested_issuer_evidence_unavailable")
