@@ -22,6 +22,7 @@ Agent-agnostic skills for a nurse practitioner student's written work — clinic
 | aar | [skills/aar/SKILL.md](skills/aar/SKILL.md) | A scoped clinical skill has reached a submission and its mandatory after-action review must classify and land observed corrections |
 | peer-critique | [skills/peer-critique/SKILL.md](skills/peer-critique/SKILL.md) | A classmate's case study needs the graded eight-heading peer clinical critique written against it |
 | em-audit | [skills/em-audit/SKILL.md](skills/em-audit/SKILL.md) | A coded run needs its E/M audit check-offs and blind re-derivations before completion, or an audit request needs a printable copy |
+| exit-exam | [skills/exit-exam/SKILL.md](skills/exit-exam/SKILL.md) | A completed Archer Review FNP practice or exit exam needs a question-by-question evidence review |
 
 <!-- Additional skills are appended here as they are written. -->
 
