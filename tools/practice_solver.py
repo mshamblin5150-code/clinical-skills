@@ -17,7 +17,10 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from console_codec import require_python_floor, use_utf8
-from practice_age_rows import GRADE_HEADER, QUESTION_AGE, select_age_row
+from practice_age_rows import (
+    GRADE_HEADER, QUESTION_AGE, AgeInterval, age_rule, non_age_population, question_age, select_age_row,
+    wholly_covered, without_age_estimate,
+)
 from practice_numbers import ELAPSED_MINIMUM, comparisons, elapsed_below_minimum, elapsed_rule_scope
 
 
@@ -424,6 +427,65 @@ def explain_uncovered(packet: Packet, decision: Decision) -> Decision:
     return Decision(decision.status, None, reason, decision.citations, decision.witnesses)
 
 
+@dataclass(frozen=True)
+class AgeWitness:
+    id: str
+    source: str
+    text: str
+    interval: AgeInterval
+    policy: str
+
+
+def age_scope(packet: Packet, passage: Passage, ask, stages: list[dict]) -> tuple[list[AgeWitness], Decision | None]:
+    age = question_age(packet.question)
+    if age is None or age.lower == age.upper:
+        return [], None
+    document = passage.url.partition("#")[0]
+    rules = []
+    for span, (source, quote) in packet.spans.items():
+        other = packet.passages[source]
+        if other.primary and other.url.partition("#")[0] == document and (rule := age_rule(quote)):
+            rules.append(AgeWitness(span, source, quote, *rule))
+    if not rules:
+        return [], None
+    matched = [w for w in rules if age.overlaps(w.interval)]
+    if len(matched) > 6:
+        return [], Decision("insufficient_evidence", None, "The supplied age groups could not be verified within the source bound.", (), ())
+    if not matched:
+        return [], Decision("insufficient_evidence", None, "The stated age is outside the supplied recommendation groups.", (), ())
+
+    quotes = "\n".join(rule.text for rule in matched)
+    citations = tuple(dict.fromkeys(rule.source for rule in matched))
+    digests = tuple(sha256(rule.text.encode()).hexdigest() for rule in matched)
+    if len({rule.policy for rule in matched}) > 1:
+        policy = ask("age_policy_comparison", (
+            "Read both age-group rules. Compare what each rule recommends for its own age group. D means the requested "
+            "action or recommendation strength differs. S means those recommendations agree despite different wording. "
+            "X means they address different non-age circumstances or the comparison is unclear. Do not select one age group."),
+            "DSX", **{"Decision and non-age facts": without_age_estimate(packet.question),
+                       "Age-group rules": [rule.text for rule in matched]})
+        if policy == "S":
+            policy = ask("age_policy_equivalence", (
+                "Compare the requested actions in these recommendations. D means following one would require a different "
+                "action or recommendation strength from following another. S means all call for the same action at the "
+                "same strength. X means the actions are not comparable."), "DSX",
+                Question=without_age_estimate(packet.question), Recommendations=[rule.policy for rule in matched])
+        if policy == "D":
+            stages[-1].update(citations=list(citations), quote_sha256=list(digests), span_ids=[rule.id for rule in matched])
+            return [], Decision("missing_detail", None,
+                                f"What is the confirmed age in years? The possible ages span different recommendations.\n{quotes}",
+                                citations, digests)
+        if policy == "X":
+            return [], Decision("insufficient_evidence", None, f"The age-group rules do not establish a unique decision.\n{quotes}",
+                                citations, digests)
+    if not wholly_covered(age, [rule.interval for rule in matched]):
+        if passage.table_header is not None and len(matched) == 1:
+            return [], Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
+        return [], Decision("insufficient_evidence", None, f"The supplied rule does not cover all possible ages.\n{quotes}",
+                            citations, digests)
+    return matched, None
+
+
 def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict], clarify_missing_detail: bool) -> Decision:
     primary = dict(zip(OPTION_LETTERS, (p for p in packet.passages.values() if p.primary)))
     source_texts = {code: p.text for code, p in primary.items()}
@@ -674,15 +736,33 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             return prove_conflict()
         return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
 
-    source = ask("source_selector", "Select the source passage that governs this question. Use X if none has an applicable rule.",
+    stated_age = question_age(packet.question)
+    uncertain_age = stated_age is not None and stated_age.lower != stated_age.upper
+    source_task = ("Select the source on the requested decision across the stated age groups. A source can govern the "
+                   "topic even when the age is unresolved. Use X when no source covers the decision." if uncertain_age else
+                   "Select the source passage that governs this question. Use X if none has an applicable rule.")
+    source = ask("source_selector", source_task,
                  "".join(primary) + "X", Question=packet.question, Sources=source_texts)
     if source == "X":
+        if uncertain_age and len(primary) == 1:
+            _, unresolved_age = age_scope(packet, next(iter(primary.values())), ask, stages)
+            if unresolved_age is not None:
+                return unresolved_age
         return abstain()
     passage = primary[source]
+    age_rules, unresolved_age = age_scope(packet, passage, ask, stages)
+    if unresolved_age is not None:
+        return unresolved_age
     snippets = dict(zip(OPTION_LETTERS, relevant_witnesses(packet, passage.id)))
     row = select_age_row(packet.question, passage.text, header=passage.table_header)
     matched = [code for code, (_, quote) in snippets.items() if row is not None and quote == row.strip()]
-    if len(matched) == 1:
+    if age_rules:
+        age_witness = age_rules[0]
+        passage = packet.passages[age_witness.source]
+        witness = "A"
+        snippets = {witness: (age_witness.id, age_witness.text)}
+        stages.append({"stage": "witness_selector", "status": "verified_age_scope", "output_format": "verbatim_rule"})
+    elif len(matched) == 1:
         witness = matched[0]
         stages.append({"stage": "witness_selector", "status": "verified_age_row", "output_format": "verbatim_row"})
     elif passage.table_header is not None or (QUESTION_AGE.search(packet.question) and GRADE_HEADER in passage.text.splitlines()):
@@ -709,17 +789,26 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         reader_context["Table header"] = passage.table_header
     if facts:
         reader_context["Comparison facts"] = facts
+    if age_rules:
+        reader_context["Verified age coverage"] = [rule.text for rule in age_rules]
     threshold = elapsed_below_minimum(packet.question, quote)
     threshold_scope = elapsed_rule_scope(quote) if threshold is not None else None
     threshold_applies = False
-    if CONDITIONAL.search(quote):
-        condition = ask("qualifier_grounding", (
+    if age_rules or CONDITIONAL.search(quote):
+        if age_rules:
+            condition = ask("qualifier_grounding", (
+                "Verify the stated population conditions. Y if all are established by the scenario, N if any is "
+                "contradicted, U if a condition is missing. The age conditions have already been checked separately."),
+                "YNU", Scenario=without_age_estimate(packet.question),
+                **{"Population conditions": [non_age_population(rule.text) for rule in age_rules]})
+        else:
+            condition = ask("qualifier_grounding", (
             "Determine whether the question establishes every prerequisite of the selected rule for the stated scenario. "
             "Use Y when the rule applies. Use N when a prerequisite is expressly contradicted or the rule governs a "
             "different scenario. Use U when a required fact is unknown. Missing mention does not establish falsehood. "
             "When a rule requires that an event did not happen, accept only evidence that positively establishes its "
             "nonoccurrence. Apply the same evidence requirement to both positive and negative prerequisites."), "YNU",
-            Question=packet.question, **reader_context)
+                Question=packet.question, **reader_context)
         if condition == "U":
             return prove_missing(passage, (span_id, quote))
         if threshold_scope is not None:
@@ -780,6 +869,10 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     if not agrees:
         return Decision("permutation_disagreement", None, "The relabeled independent reader did not confirm the answer.",
                         (passage.id,), (witness_digest,))
+    if age_rules:
+        return Decision("answered", answer, "\n".join(rule.text for rule in age_rules),
+                        tuple(dict.fromkeys(rule.source for rule in age_rules)),
+                        tuple(sha256(rule.text.encode()).hexdigest() for rule in age_rules))
     return Decision("answered", answer, quote, (passage.id,), (witness_digest,))
 
 
@@ -789,7 +882,8 @@ OPEN_STATUSES = {
 }
 
 
-def open_reader(packet: Packet, sources: dict[str, str], port: int, timeout: float, *, blind: bool) -> str:
+def open_reader(packet: Packet, sources: dict[str, str], port: int, timeout: float, *, blind: bool,
+                age_rules: tuple[str, ...] = ()) -> str:
     prompt = (
         "Answer the practice question using only these primary excerpts. Honor every population, timing, and condition. "
         "Reply with just the direct answer within 180 characters on one line. If it is undecidable, return exactly "
@@ -799,7 +893,10 @@ def open_reader(packet: Packet, sources: dict[str, str], port: int, timeout: flo
     )
     if blind:
         prompt += " Read the passages independently and use your own wording for any supported answer."
-    data = json.dumps({"question": packet.question, "sources": sources}, ensure_ascii=False)
+    context = {"question": packet.question, "sources": sources}
+    if age_rules:
+        context["source_rules_covering_all_possible_ages"] = age_rules
+    data = json.dumps(context, ensure_ascii=False)
     response = local_completion(port, {"model": MODEL, "temperature": 0, "reasoning_effort": "low", "max_tokens": 450,
         "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": data}]}, timeout)
     choices = response.get("choices")
@@ -839,10 +936,30 @@ def solve_open(packet: Packet, port: int, deadline: float, stages: list[dict]) -
     def select(stage: str, task: str, labels: str, **data) -> str:
         return call(stage, lambda timeout: single_letter(task, data, labels, port, timeout), output_format="visible_letter")
 
-    first = call("open_solver", lambda timeout: open_reader(packet, sources, port, timeout, blind=False),
+    verified_age: list[AgeWitness] = []
+    age = question_age(packet.question)
+    if age is not None and age.lower != age.upper and any(source in sources and age_rule(quote)
+                                                           for source, quote in packet.spans.values()):
+        source_labels = dict(zip(OPTION_LETTERS, sources))
+        source_label = select("open_age_source_selector", (
+            "Select the source on the requested decision across the stated age groups. A source can govern the "
+            "topic even when the age is unresolved. Use X when no source covers the decision."),
+            "".join(source_labels) + "X", Question=packet.question,
+            Sources={code: sources[source] for code, source in source_labels.items()})
+        if source_label == "X":
+            if len(sources) == 1:
+                _, unresolved_age = age_scope(packet, packet.passages[next(iter(sources))], select, stages)
+                if unresolved_age is not None:
+                    return unresolved_age
+            return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
+        verified_age, unresolved_age = age_scope(packet, packet.passages[source_labels[source_label]], select, stages)
+        if unresolved_age is not None:
+            return unresolved_age
+    age_quotes = tuple(rule.text for rule in verified_age)
+    first = call("open_solver", lambda timeout: open_reader(packet, sources, port, timeout, blind=False, age_rules=age_quotes),
                  output_format="visible_short_answer")
     reversed_sources = dict(reversed(list(sources.items())))
-    second = call("open_blind_verifier", lambda timeout: open_reader(packet, reversed_sources, port, timeout, blind=True),
+    second = call("open_blind_verifier", lambda timeout: open_reader(packet, reversed_sources, port, timeout, blind=True, age_rules=age_quotes),
                   output_format="visible_short_answer")
     status_a, status_b = OPEN_STATUSES.get(first), OPEN_STATUSES.get(second)
     gap_statuses = {"missing_detail", "insufficient_evidence"}
@@ -862,7 +979,8 @@ def solve_open(packet: Packet, port: int, deadline: float, stages: list[dict]) -
         if verdict != "Y":
             return Decision("verifier_disagreement", None, "The source check did not establish equivalent grounded answers.", (), ())
 
-    spans = [value for source in sources for value in relevant_witnesses(packet, source)]
+    spans = [(rule.id, rule.text) for rule in verified_age] if verified_age else [
+        value for source in sources for value in relevant_witnesses(packet, source)]
     search_terms = set(re.findall(r"\b\w{4,}\b", f"{packet.question} {first} {second}".casefold()))
     ranked = sorted(spans, key=lambda span: -len(search_terms & set(re.findall(r"\b\w{4,}\b", span[1].casefold()))))
     candidates = dict(zip(OPTION_LETTERS, ranked))
@@ -885,6 +1003,8 @@ def solve_open(packet: Packet, port: int, deadline: float, stages: list[dict]) -
             return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
         raise Unresolved("unsupported_citation", "The reader could not identify a verbatim witness for this decision.")
     selected = [candidates.pop(label)]
+    if status_a is None and verified_age:
+        selected = [(rule.id, rule.text) for rule in verified_age]
     if status_a == "missing_detail":
         gap = select("open_missing_fact_verifier", (
             "Could this source decide the question if the identifiable unknown prerequisites of this rule were supplied? "

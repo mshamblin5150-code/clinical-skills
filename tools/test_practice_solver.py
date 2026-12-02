@@ -69,6 +69,55 @@ def model_server(replies, model="openai/gpt-oss-20b"):
 
 
 class PracticeSolverTests(unittest.TestCase):
+    def test_range_straddling_different_age_rules_asks_for_age_and_attests_both(self):
+        before = "For applicants ages 50 to 74, use the standard review queue."
+        after = "For applicants age 75 and older, use the expedited review queue."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": f"{before} {after}"}]}
+        item = {**ITEM, "question": "The intake estimates age somewhere from 72 to 78. Which review queue applies?",
+                "choices": ["Standard review queue", "Expedited review queue"]}
+        with model_server(["A", "D"]) as requests:
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("missing_detail", None, ["protocol"]))
+        self.assertIn("confirmed age", result["reason"])
+        self.assertIn(before, result["reason"])
+        self.assertIn(after, result["reason"])
+        self.assertEqual(len(requests), 2)
+
+    def test_short_answer_range_and_unknown_age_both_stop_on_distinct_policies(self):
+        before = "For applicants age under 75, use the standard review queue."
+        after = "For applicants age 75 and older, use the expedited review queue."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": f"{before} {after}"}]}
+        for question in ("Age from 74 to 75. Which queue?", "The applicant's confirmed age is unknown. Which queue?"):
+            with self.subTest(question=question), model_server(["A", "D"]):
+                result = solve_current({**ITEM, "question": question, "choices": []}, packet)
+            self.assertEqual((result["status"], result["answer"]), ("missing_detail", None))
+            self.assertTrue(result["reason"].endswith(f"{before}\n{after}"))
+
+    def test_range_wholly_in_one_group_keeps_normal_answer_verification(self):
+        before = "For applicants age under 75, use the standard review queue."
+        after = "For applicants age 75 and older, use the expedited review queue."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": f"{before} {after}"}]}
+        for bounds, answer, rule, replies in (
+            ("72 to 74", "Standard review queue", before, ["A", "Y", "B", "A", "N", "Y"]),
+            ("75 to 78", "Expedited review queue", after, ["A", "Y", "A", "B", "N", "Z"]),
+        ):
+            item = {**ITEM, "question": f"Age from {bounds}. Which queue?",
+                    "choices": ["Standard review queue", "Expedited review queue"]}
+            with self.subTest(bounds=bounds), model_server(replies):
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["answer"], result["reason"]), ("answered", answer, rule))
+
+    def test_same_recommendation_across_age_groups_does_not_manufacture_a_split(self):
+        before = "For applicants ages 50 to 74, use the standard review queue."
+        after = "For applicants age 75 and older, use the standard review queue."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": f"{before} {after}"}]}
+        item = {**ITEM, "question": "Age from 74 to 75. Which queue?", "choices": []}
+        with model_server(["A", "Use the standard review queue.", "The standard review queue.", "Y", "A"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["reason"]),
+                         ("answered", "Use the standard review queue.", f"{before}\n{after}"))
+
     def test_closed_elapsed_threshold_can_establish_that_an_action_is_not_due(self):
         rule = "For eligible operators, renew the permit once the latest inspection is at least ten years old."
         item = {**ITEM, "question": "An eligible operator had the latest inspection seven years ago. Is renewal required today?",
