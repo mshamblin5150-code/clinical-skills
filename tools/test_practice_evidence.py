@@ -123,6 +123,42 @@ class PracticeEvidenceTests(unittest.TestCase):
         ))
         self.assertTrue(all(not passage["primary"] for passage in result["passages"]))
 
+    def test_default_lookup_keeps_distinct_heading_and_passage_when_common_words_dominate(self) -> None:
+        local = self.root / "output" / "practice-sources"
+        local.mkdir(parents=True)
+        schedule = "https://www.cdc.gov/schedules"
+        observed = date.today().isoformat()
+        primary_text = "The metropen dose is given once per phase."
+        (local / "schedule.txt").write_text(primary_text, encoding="utf-8")
+        (local / "manifest.json").write_text(json.dumps([record(
+            "schedule.txt", title="Schedule notes", section="Metropen special situations", topic="schedule",
+            url=schedule, observed=observed, sha256=sha256(primary_text.encode()).hexdigest(),
+        )]), encoding="utf-8")
+        snapshot = self.root / "snapshot"
+        snapshot.mkdir()
+        rows = []
+        for number in range(6):
+            path = f"screening-{number}.txt"
+            prose = (
+                "The worker reports an earlier dose in the preceding phase while the current record "
+                "suggests conflicting doses in the active phase. Standard monitoring confirms schedule "
+                "dose and phase across each record. Incidental terminology: metropen."
+            )
+            (snapshot / path).write_text(prose, encoding="utf-8")
+            rows.append(record(path, title=f"Phase monitoring {number}", section="Monitoring",
+                               topic="worker dose phase record", url=f"https://www.fda.gov/guidance/{number}",
+                               observed=observed, sha256=sha256(prose.encode()).hexdigest()))
+        (snapshot / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
+        question = ("The worker reports an earlier dose in the preceding phase. The current record has conflicting "
+                    "dates for the active phase. What conclusion is supported for the metropen dose today?")
+
+        packet = retrieve(question)
+        requested_elsewhere = retrieve(question.replace("What conclusion", "According to FDA, what conclusion"))
+
+        self.assertEqual(len(packet["passages"]), 4)
+        self.assertTrue(any(p["url"] == schedule and p["text"] == primary_text for p in packet["passages"]))
+        self.assertTrue(all(p["url"] != schedule for p in requested_elsewhere["passages"]))
+
     def test_external_locator_is_separate_from_passages_and_custom_corpus(self) -> None:
         reference = self.root / "reference"
         reference.mkdir()
@@ -249,6 +285,10 @@ class PracticeEvidenceTests(unittest.TestCase):
                 ("What calibration action is supported by CDC guidance?", {cdc}),
                 ("What calibration action is appropriate based on NICE guidance?", {nice}),
                 ("Which calibration tray applies under the U.S. Preventive Services Task Force guidance?", {task_force}),
+                ("Which unconditional CDC calibration rule applies?", {cdc}),
+                ("What current applicable NICE calibration recommendation governs?", {nice}),
+                ("Which practical calibration option mentions CDC in the instructions?", set(sources.values())),
+                ("Which historical CDC calibration rule did the old instructions cite?", set(sources.values())),
                 ("The previous calibration policy was based on CDC guidance. Which calibration action is appropriate?", set(sources.values())),
                 ("The calibration policy previously followed CDC guidance, but what is appropriate based on NICE guidance?", {nice}),
                 ("Compare calibration guidance from CDC and NICE.", {cdc, nice}),
