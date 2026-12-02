@@ -23,8 +23,42 @@
     "section": "Who should be vaccinated",
     "url": "https://www.cdc.gov/hepatitis-b/hcp/vaccine-administration/index.html",
     "authorities": ["cdc", "acip", "centers for disease control and prevention", "advisory committee on immunization practices"],
-    "terms": ["hepatitis b vaccine", "hepatitis b vaccination", "hepb vaccine", "hepb vaccination"],
+    "terms": ["hepatitis b", "hepb", "hbv"],
+    "decision_terms": ["vaccination", "vaccinate", "immunization", "immunize", "hepatitis b vaccine dose", "hepb vaccine dose", "receive a hepatitis b vaccine", "receive hepatitis b vaccine", "offer a hepatitis b vaccine", "give hepatitis b vaccine"],
+    "fallback_terms": ["hepatitis b vaccine", "hepb vaccine", "hbv vaccine"],
     "access": "Open Who should be vaccinated. Confirm the age and risk criteria and preserve the difference between should and may. The approved practice-source setup includes this section."
+  },
+  {
+    "id": "uspstf-hepatitis-b-pregnancy-screening",
+    "title": "USPSTF Hepatitis B Virus Infection in Pregnant Women: Screening",
+    "section": "Recommendation Summary; Clinician Summary — Screening Tests and Screening Intervals",
+    "url": "https://www.uspreventiveservicestaskforce.org/uspstf/recommendation/hepatitis-b-virus-infection-in-pregnant-women-screening",
+    "authorities": ["uspstf", "us preventive services task force", "u s preventive services task force", "united states preventive services task force"],
+    "terms": ["hepatitis b", "hepb", "hbv"],
+    "decision_terms": ["screen", "screening", "screened", "test", "testing", "hbsag", "serology"],
+    "population_terms": ["pregnant", "pregnancy", "prenatal", "antenatal"],
+    "excluded_population_terms": ["not pregnant", "not currently pregnant", "non pregnant", "nonpregnant"],
+    "access": "Read the pregnancy recommendation and the clinician summary on test timing, including prior vaccination and prior testing."
+  },
+  {
+    "id": "uspstf-hepatitis-b-screening",
+    "title": "USPSTF Hepatitis B Virus Infection in Adolescents and Adults: Screening",
+    "section": "Recommendation Summary; Practice Considerations — Assessment of Risk",
+    "url": "https://www.uspreventiveservicestaskforce.org/uspstf/recommendation/hepatitis-b-virus-infection-screening",
+    "authorities": ["uspstf", "us preventive services task force", "u s preventive services task force", "united states preventive services task force"],
+    "terms": ["hepatitis b", "hepb", "hbv"],
+    "decision_terms": ["screen", "screening", "screened", "test", "testing", "hbsag", "serology"],
+    "access": "Open the recommendation for nonpregnant adolescents and adults and confirm the issuing body's increased-risk criteria."
+  },
+  {
+    "id": "cdc-hepatitis-b-screening",
+    "title": "CDC Clinical Testing and Diagnosis for Hepatitis B",
+    "section": "Who to test and screen — Adults and infants; Pregnant Women; People at increased risk",
+    "url": "https://www.cdc.gov/hepatitis-b/hcp/diagnosis-testing/index.html",
+    "authorities": ["cdc", "centers for disease control and prevention", "u s centers for disease control and prevention"],
+    "terms": ["hepatitis b", "hepb", "hbv"],
+    "decision_terms": ["screen", "screening", "screened", "test", "testing", "hbsag", "serology"],
+    "access": "Open the CDC testing recommendations for the relevant population. The approved CDC practice-source setup includes vaccine eligibility and does not include this separate testing document."
   },
   {
     "id": "uspstf-osteoporosis-screening",

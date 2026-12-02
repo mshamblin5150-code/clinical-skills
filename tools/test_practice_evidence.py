@@ -187,6 +187,57 @@ class PracticeEvidenceTests(unittest.TestCase):
         self.assertEqual(open_scope["passages"][0]["text"], text)
         self.assertEqual(authoritative["passages"][0]["text"], text)
 
+    def test_hepatitis_b_screening_and_vaccination_keep_their_own_authorities(self) -> None:
+        private = self.root / "output" / "practice-sources"
+        private.mkdir(parents=True)
+        uspstf = "https://www.uspreventiveservicestaskforce.org/uspstf/recommendation/"
+        prenatal = uspstf + "hepatitis-b-virus-infection-in-pregnant-women-screening"
+        adult = uspstf + "hepatitis-b-virus-infection-screening"
+        vaccine = "https://www.cdc.gov/hepatitis-b/hcp/vaccine-administration/index.html"
+        fixtures = (
+            ("pregnant", prenatal, "Hepatitis B infection screening in pregnancy",
+             "Synthetic prenatal hepatitis B infection screening uses the marked specimen at the first prenatal visit."),
+            ("adults", adult, "Hepatitis B infection screening in adolescents and adults",
+             "Synthetic hepatitis B infection screening is offered to adults with the named risk factor."),
+            ("vaccine", vaccine, "Hepatitis B Vaccine Administration",
+             "Synthetic hepatitis B vaccination is offered to adults at this visit. See other guidance for screening."),
+            ("other-screening", uspstf + "hepatitis-c-screening", "Hepatitis C infection screening",
+             "Synthetic hepatitis C screening uses a different marker. See guidance for prenatal hepatitis B screening."),
+        )
+        rows = []
+        for key, url, title, text in fixtures:
+            path = private / f"{key}.txt"
+            path.write_text(text, encoding="utf-8")
+            rows.append(record(path.name, title=title, topic=title, url=url,
+                               observed=date.today().isoformat(), sha256=sha256(text.encode()).hexdigest()))
+        (private / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
+
+        cases = (
+            ("At her first prenatal visit, a 23-year-old shows a completed hepatitis B vaccine record. "
+             "What does USPSTF recommend regarding hepatitis B infection screening during this pregnancy?", prenatal),
+            ("A prenatal patient completed a hepatitis B vaccine series. "
+             "When should screening for hepatitis B infection take place?", prenatal),
+            ("A nonpregnant adult has a hepatitis B vaccine history. "
+             "Should this adult be screened for hepatitis B infection under the U.S. Preventive Services Task Force guidance?", adult),
+            ("The patient had hepatitis B infection screening last month. "
+             "Does ACIP recommend vaccination against hepatitis B at this visit?", vaccine),
+        )
+        for question, expected in cases:
+            with self.subTest(question=question):
+                packet = retrieve(question)
+                self.assertEqual({p["url"] for p in packet["passages"] if p["primary"]}, {expected})
+
+        unavailable = retrieve("At the first prenatal visit, how does CDC recommend testing for hepatitis B infection?")
+        self.assertEqual(unavailable["status"], "locator_only")
+        self.assertFalse(any(p["primary"] for p in unavailable["passages"]))
+        self.assertEqual([locator["id"] for locator in unavailable["locators"]], ["cdc-hepatitis-b-screening"])
+
+        (private / "manifest.json").write_text(json.dumps(rows[1:]), encoding="utf-8")
+        unavailable_prenatal = retrieve(cases[0][0])
+        self.assertEqual(unavailable_prenatal["status"], "locator_only")
+        self.assertFalse(any(p["primary"] for p in unavailable_prenatal["passages"]))
+        self.assertEqual([locator["url"] for locator in unavailable_prenatal["locators"]], [prenatal])
+
     def test_index_excerpt_uses_observed_page_and_excludes_superseded_edition(self) -> None:
         publisher = self.corpus / "AHA ACC"
         publisher.mkdir()

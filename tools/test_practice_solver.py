@@ -69,6 +69,50 @@ def model_server(replies, model="openai/gpt-oss-20b"):
 
 
 class PracticeSolverTests(unittest.TestCase):
+    def test_inconclusive_selected_document_does_not_cite_an_unrelated_scope(self):
+        scope = "This guide does not cover copper lamp storage."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "title": "Copper lamp storage guide", "text": "The storage chart is maintained separately."},
+            {**PRIMARY_PASSAGE, "id": "shipping", "title": "Copper lamp shipping guide", "text": scope,
+             "url": "https://example.test/shipping"},
+        ]}
+        item = {**ITEM, "question": "Which copper lamp storage tray is allowed?"}
+        with model_server(["A", "X", "X"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["citations"]), ("insufficient_evidence", []))
+        self.assertIn("Copper lamp storage guide", result["reason"])
+        self.assertNotIn("shipping", result["reason"])
+        self.assertNotIn(scope, result["reason"])
+
+    def test_inconclusive_selected_document_can_still_report_proven_cross_document_conflict(self):
+        other_rule = "When the fixture flag is active, the simulator assigns the green marker."
+        packet = {**EVIDENCE, "passages": [
+            PRIMARY_PASSAGE,
+            {**PRIMARY_PASSAGE, "id": "other", "text": other_rule, "url": "https://example.test/other"},
+        ]}
+        with model_server(["A", "X", "C", "A", "A", "Y"]):
+            result = solve_current(ITEM, packet)
+        self.assertEqual((result["status"], result["citations"]), ("conflicting_guidance", ["protocol", "other"]))
+        self.assertIn(RULE, result["reason"])
+        self.assertIn(other_rule, result["reason"])
+
+    def test_ordinary_selector_preserves_prior_prompt_and_checks_same_document_sibling(self):
+        overview = "The intake form has a field named fixture flag."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "overview", "text": overview, "section": "Summary"},
+            PRIMARY_PASSAGE,
+            {**PRIMARY_PASSAGE, "id": "old", "text": "When the fixture flag is active, use green.", "version": "v3"},
+        ]}
+        with model_server(["A", "X", "A", "Y", "A", "B", "N", "Z"]) as requests:
+            result = solve_current(ITEM, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("answered", "Amber", ["protocol"]))
+        self.assertIn("Select the source passage that governs this question. Use X if none has an applicable rule.",
+                      requests[0][1]["messages"][0]["content"])
+        echoed = requests[2][1]["messages"][1]["content"]
+        self.assertIn(RULE, echoed)
+        self.assertNotIn("use green", echoed)
+
     def test_missing_eligibility_result_is_grounded_in_the_governing_rule_in_both_formats(self):
         overview = "Intake includes a visual inspection, with or without a calibration record."
         rule = "Issue a permit only if the documented inspection result meets the acceptance criterion."

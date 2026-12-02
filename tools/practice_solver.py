@@ -402,9 +402,14 @@ def relevant_witnesses(packet: Packet, passage_id: str) -> list[tuple[str, str]]
     return [spans[index] for index in sorted(ranked[:len(OPTION_LETTERS)])]
 
 
-def explain_uncovered(packet: Packet, decision: Decision) -> Decision:
+def explain_uncovered(packet: Packet, decision: Decision, stages: list[dict]) -> Decision:
     """Describe the unresolved request and distinguish a scope citation from an answer."""
     primary = [source for source in packet.passages.values() if source.primary]
+    selected = next((stage["governing_source"] for stage in reversed(stages) if "governing_source" in stage), None)
+    if selected is not None:
+        anchor = packet.passages[selected]
+        primary = [source for source in primary if source.url.partition("#")[0] == anchor.url.partition("#")[0]
+                   and source.version == anchor.version]
     request = packet.question.strip()[:500]
     titles = "; ".join(dict.fromkeys(source.title for source in primary))
     reason = f"No governing passage was located for “{request}” in the primary sources checked ({titles})."
@@ -790,10 +795,10 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
 
     stated_age = question_age(packet.question)
     uncertain_age = stated_age is not None and stated_age.lower != stated_age.upper
+    gap = eligibility_gap(packet.question)
     source_task = ("Select the source on the requested decision across the stated age groups. A source can govern the "
                    "topic even when the age is unresolved. Use X when no source covers the decision." if uncertain_age else
-                   "Select the source passage that governs this decision. Prefer the rule stating when the action is "
-                   "recommended or required over a description of how it can be performed. Use X if none has an applicable rule.")
+                   "Select the source passage that governs this question. Use X if none has an applicable rule.")
     source = ask("source_selector", source_task,
                  "".join(primary) + "X", Question=packet.question, Sources=source_texts)
     if source == "X":
@@ -808,7 +813,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     if unresolved_age is not None:
         return unresolved_age
     eligibility_span = None
-    if (gap := eligibility_gap(packet.question)) is not None:
+    if gap is not None:
         eligibility = prove_eligibility(packet, passage, gap, ask, stages)
         if isinstance(eligibility, Decision):
             return eligibility
@@ -838,12 +843,31 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             "Which source sentence directly governs the question? Compare each sentence's required conditions with the facts "
             "in the question. If a necessary condition is absent or contradicted, or the rule is restricted to a different "
             "time or population, it does not apply. A fact the question omits is unknown. It does not establish the positive "
-            "or negative version of a condition. A description of how an action is performed does not show when to "
-            "perform it. Use X if none applies. Prefer an applicable exception over a general rule."),
+            "or negative version of a condition. Use X if none applies. Prefer an applicable exception over a general rule."),
             "".join(snippets) + "X", Question=packet.question,
             **{"Source sentences": {code: text for code, (_, text) in snippets.items()}})
     if witness == "X":
-        return abstain(passage)
+        tried = {normalized(quote) for _, quote in snippets.values()}
+        document = passage.url.partition("#")[0]
+        siblings = [relevant_witnesses(packet, other.id) for other in primary.values()
+                    if other.id != passage.id and other.url.partition("#")[0] == document
+                    and other.version == passage.version]
+        new = dict(zip(OPTION_LETTERS, (snippet for group in zip_longest(*siblings)
+                                       for snippet in group if snippet is not None
+                                       and normalized(snippet[1]) not in tried)))
+        if not new:
+            return abstain(passage)
+        witness = ask("sibling_witness_selector", (
+            "Which other sentence from the same document and edition directly governs this decision? Check all "
+            "conditions against the exact facts; an unknown fact satisfies neither a positive nor a negative test. "
+            "A description of how to perform an action does not establish when to perform it. Use X if none applies."),
+            "".join(new) + "X", Question=packet.question,
+            **{"Source sentences": {code: text for code, (_, text) in new.items()}})
+        if witness == "X":
+            return abstain(passage)
+        snippets = new
+        passage = packet.passages[packet.spans[snippets[witness][0]][0]]
+        stages[-1]["governing_source"] = passage.id
     span_id, quote = snippets[witness]
     witness_digest = sha256(quote.encode()).hexdigest()
     stages[-1].update(citations=[passage.id], span_id=span_id, quote_sha256=[witness_digest])
@@ -1161,7 +1185,7 @@ def solve(item: dict, evidence: dict, *, use_microtasks: bool = True, clarify_mi
         except Unresolved as failure:
             return result(failure.status, None, failure.reason)
         if candidate.status == "insufficient_evidence" and not candidate.citations:
-            candidate = explain_uncovered(packet, candidate)
+            candidate = explain_uncovered(packet, candidate, stages)
         return result(candidate.status, candidate.answer, candidate.reason, candidate.citations)
 
     accepted: Decision | None = None

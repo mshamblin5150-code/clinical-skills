@@ -216,6 +216,10 @@ def inference_packet(packet, source_root):
             "passages": [p for p in packet["passages"] if p["primary"] or p.get("url")]}
 
 
+def document_edition(passage):
+    return passage["url"].partition("#")[0], passage.get("version")
+
+
 def decide(item, packet, source_root, solve, lookup):
     result = checked_result(item, packet, solve(item, inference_packet(packet, source_root)))
     if lookup is None or result["status"] not in {
@@ -228,13 +232,14 @@ def decide(item, packet, source_root, solve, lookup):
     stages = result.get("metrics", {}).get("stages", [])
     governing = (stage.get("governing_source") for stage in reversed(stages))
     source = next((key for key in governing if key in primaries), None)
-    documents = {(p["url"].partition("#")[0], p.get("version")) for p in primaries.values()}
+    documents = {document_edition(p) for p in primaries.values()}
     if source is None and len(documents) == 1:
         source = next(iter(primaries))
     if source is None:
         return result
 
-    new = lookup(item["question"], packet, source_root, source)
+    scope = document_edition(primaries[source])
+    new = [p for p in lookup(item["question"], packet, source_root, source) if document_edition(p) == scope]
     followup = {"source": source, "status": "no_new_passage" if primaries[source].get("document_digest")
                 else "no_verified_document"}
     result["lookup"] = followup
@@ -248,7 +253,7 @@ def decide(item, packet, source_root, solve, lookup):
     new_ids = set(followup["retrieved_ids"]) - primaries.keys()
     if second["status"] in {"answered", "missing_detail", "conflicting_guidance", "clinical_insufficient_evidence"} and any(
         citation["id"] in new_ids for citation in second["citations"]
-    ):
+    ) and all(document_edition(citation) == scope for citation in second["citations"]):
         followup.update(status="recovered", initial_status=result["status"], metrics=result.get("metrics", {}))
         result = second
         result["evidence_digest"] = packet_digest(packet)

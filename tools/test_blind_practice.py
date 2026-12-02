@@ -129,6 +129,20 @@ class PracticeBatch(unittest.TestCase):
             with closing(sqlite3.connect(db)) as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM attempts").fetchone()[0], 3)
 
+    def test_followup_cannot_promote_a_decision_relying_on_a_different_document(self):
+        anchor = dict(id="anchor", primary=True, url="https://example.org/guide?edition=1",
+                      version="1", title="Guide", section="Overview", text="See the routing rule.")
+        other = {**anchor, "id": "other", "url": "https://example.org/guide?edition=2"}
+        fresh = {**anchor, "id": "fresh", "section": "Routing", "text": "Use the violet tray for marked specimens."}
+        packet = {"status": "primary_evidence", "passages": [anchor, other]}
+        def solve(item, evidence):
+            if len(evidence["passages"]) == 2:
+                return {"status": "insufficient_evidence", "metrics": {"stages": [{"governing_source": "anchor"}]}}
+            return {"status": "answered", "answer": "Violet tray", "citations": ["other", "fresh"]}
+        result = bp.decide({"id": "1", "question": "Where does the specimen go?", "choices": []},
+                           packet, None, solve, lambda *_: [fresh])
+        self.assertEqual((result["status"], result["lookup"]["status"]), ("insufficient_evidence", "still_unresolved"))
+
     def test_one_lookup_can_change_a_decision_only_with_a_new_citation(self):
         old = dict(id="old", primary=True, url="https://example.org/guide", title="Guide",
                    version="1", section="Overview", text="Routing is described below.")
