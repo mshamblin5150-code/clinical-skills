@@ -74,6 +74,22 @@ class PracticeBatch(unittest.TestCase):
             self.assertEqual(result["answered"], 0)
             self.assertIsNone(result["items"][0]["answer"])
 
+    def test_official_locator_stays_separate_in_saved_report_and_review(self):
+        locator = {"id": "official", "title": "Official specimen guide", "section": "Intake",
+                   "url": "https://example.org/specimen", "access": "Open Intake in the publisher's guide."}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.db"
+            saved = bp.run(path, bp.parse_items("1. Where does the specimen go?"), None, (),
+                           lambda q, s: {"status": "locator_only", "passages": [], "locators": [locator]},
+                           lambda i, e: {"status": "locator_only", "answer": None, "reason": "No primary passage."})
+            report = bp.report(path)
+        self.assertEqual(saved, report)
+        self.assertEqual(report["items"][0]["citations"], [])
+        self.assertEqual(bp.review_queue(report)["check_sources"][0]["locators"], [locator])
+        visible = bp.render_summary(report)
+        self.assertIn("Official source locator · Official specimen guide, Intake — https://example.org/specimen", visible)
+        self.assertIn(locator["access"], visible)
+
     def test_replay_only_when_the_source_packet_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "ledger.db"

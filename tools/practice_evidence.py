@@ -27,12 +27,15 @@ import guidelines_currency
 import guidelines_search
 from practice_age_rows import GRADE_HEADER, select_age_row
 import practice_evidence_snapshot
+from repo_root import output_root
 
 MAX_PASSAGES = 4
 MAX_PASSAGE_CHARS = 700
 MAX_QUESTION_CHARS = 8_000
 MAX_FILE_BYTES = 1_000_000
 MAX_SOURCES = 128
+MAX_LOCATORS = 3
+LOCATOR_REGISTRY = "reference/blind-practice-locators.json"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORD = re.compile(r"[a-z\d]+")
 STOP_WORDS = frozenset("""
@@ -64,10 +67,29 @@ class Passage(PassageTableContext):
     edition_observed: str
 
 
-class Retrieval(TypedDict):
+class OfficialLocator(TypedDict):
+    id: str
+    title: str
+    section: str
+    url: str
+    access: str
+
+
+class RetrievalLocators(TypedDict, total=False):
+    locators: list[OfficialLocator]
+
+
+class Retrieval(RetrievalLocators):
     status: Status
     passages: list[Passage]
     issues: list[str]
+
+
+@dataclass(frozen=True)
+class LocatorMatch:
+    locator: OfficialLocator
+    topic_phrases: tuple[str, ...]
+    authority_named: bool
 
 
 @dataclass(frozen=True)
@@ -126,6 +148,66 @@ def _source_url(value: str) -> str:
     except ValueError:
         pass
     return ""
+
+
+def _phrase_text(text: str) -> str:
+    return " " + " ".join(WORD.findall(text.casefold())) + " "
+
+
+def _phrases(values: object) -> tuple[str, ...]:
+    if not isinstance(values, list) or len(values) > 24:
+        return ()
+    phrases = (_phrase_text(value) for value in values if isinstance(value, str) and len(value) <= 100)
+    return tuple(phrase for phrase in phrases if phrase.strip())
+
+
+def _official_locators(question: str) -> list[LocatorMatch]:
+    try:
+        rows = json.loads(_read(REPO_ROOT, LOCATOR_REGISTRY))
+    except (OSError, RuntimeError, ValueError):
+        return []
+    if not isinstance(rows, list) or len(rows) > MAX_SOURCES:
+        return []
+    text = _phrase_text(question)
+    matches: list[tuple[int, LocatorMatch]] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        fields = {}
+        for key in ("id", "title", "section", "url", "access"):
+            value = row.get(key)
+            if isinstance(value, str) and value.strip() and len(value) <= 400 and value.isprintable():
+                fields[key] = value.strip()
+        if len(fields) != 5 or fields["id"] in seen or not _source_url(fields["url"]).startswith("https://"):
+            continue
+        phrases = _phrases(row.get("terms"))
+        score = max((len(phrase.split()) for phrase in phrases if phrase in text), default=0)
+        if score:
+            seen.add(fields["id"])
+            locator: OfficialLocator = {
+                "id": fields["id"], "title": fields["title"], "section": fields["section"],
+                "url": fields["url"], "access": fields["access"],
+            }
+            named = any(phrase in text for phrase in _phrases(row.get("authorities")))
+            matches.append((score, LocatorMatch(locator, phrases, named)))
+    ranked = heapq.nlargest(MAX_LOCATORS, matches, key=lambda match: (match[1].authority_named, match[0]))
+    return [record for _, record in ranked]
+
+
+def _document_url(value: str) -> tuple[str, str]:
+    parsed = urlsplit(value)
+    return (parsed.hostname or "").removeprefix("www."), parsed.path.rstrip("/")
+
+
+def _in_locator_scope(passage: Passage, matches: list[LocatorMatch]) -> bool:
+    if not passage["primary"] or not matches:
+        return True
+    named_urls = {_document_url(match.locator["url"]) for match in matches if match.authority_named}
+    if named_urls:
+        return _document_url(passage["url"]) in named_urls
+    text = _phrase_text(f"{passage['title']} {passage['topic']} {passage['section']} {passage['text']}")
+    return any(phrase in text for match in matches for phrase in match.topic_phrases)
 
 
 def _read(root: Path, relative: str) -> str:
@@ -208,7 +290,7 @@ def _excerpt_score(text: str, query: set[str]) -> tuple[int, int]:
 
 
 def _manifest_candidates(
-    root: Path, question: str, issues: set[str], *, public_snapshot: bool = False
+    root: Path, question: str, issues: set[str], *, public_snapshot: bool = False, verified_local: bool = False,
 ) -> Iterator[tuple[tuple[float, int], Passage]]:
     try:
         root = root.resolve()
@@ -216,7 +298,8 @@ def _manifest_candidates(
         if not isinstance(entries, list) or len(entries) > MAX_SOURCES:
             raise ValueError("manifest must be a bounded array")
     except (OSError, RuntimeError, ValueError):
-        issues.add("snapshot_unavailable" if public_snapshot else "manifest_unavailable")
+        issues.add("local_manifest_unavailable" if verified_local else
+                   "snapshot_unavailable" if public_snapshot else "manifest_unavailable")
         return
 
     query = set(WORD.findall(question.casefold()))
@@ -238,7 +321,7 @@ def _manifest_candidates(
             if source.primary:
                 blocked_topic_matches = max(blocked_topic_matches, len(set(_words(source.topic)) & query))
             continue
-        if public_snapshot or "observed" in entry or "sha256" in entry:
+        if public_snapshot or (verified_local and source.primary) or "observed" in entry or "sha256" in entry:
             try:
                 observed = date.fromisoformat(entry["observed"])
                 if not 0 <= (date.today() - observed).days <= practice_evidence_snapshot.REFRESH_AFTER_DAYS:
@@ -246,11 +329,11 @@ def _manifest_candidates(
                 if hashlib.sha256(text.encode()).hexdigest() != entry["sha256"]:
                     raise ValueError("publisher snapshot changed after capture")
             except (KeyError, TypeError, ValueError):
-                issues.add("snapshot_unverified")
+                issues.add("local_source_unverified" if verified_local else "snapshot_unverified")
                 continue
             source = Source(
                 source.path, source.title, source.section, source.url, source.primary, source.topic,
-                source.version, "publisher_observed", observed.isoformat(),
+                source.version, "authorized_local_observed" if verified_local else "publisher_observed", observed.isoformat(),
             )
         tokens = WORD.findall(f"{source.title} {source.topic} {text}".casefold())
         matching = Counter(word for word in tokens if word in query)
@@ -346,6 +429,11 @@ def _repository_candidates(
     question: str, words: list[str], issues: set[str]
 ) -> Iterator[tuple[tuple[float, int], Passage]]:
     query = set(words)
+    private_sources = output_root() / "practice-sources"
+    if private_sources.is_symlink():
+        issues.add("local_manifest_unavailable")
+    elif private_sources.exists():
+        yield from _manifest_candidates(private_sources, question, issues, verified_local=True)
     snapshot = practice_evidence_snapshot.snapshot_root()
     if snapshot.exists():
         yield from _manifest_candidates(snapshot, question, issues, public_snapshot=True)
@@ -392,6 +480,7 @@ def retrieve(question: str, source_root: Path | None = None) -> Retrieval:
     """Return excerpts scoped to a question and any access issues observed."""
     question = question[:MAX_QUESTION_CHARS]
     words = _words(question)
+    locators = _official_locators(question) if source_root is None and words else []
     issues: set[str] = set()
     if not words:
         candidates: Iterator[tuple[tuple[float, int], Passage]] = iter(())
@@ -399,14 +488,18 @@ def retrieve(question: str, source_root: Path | None = None) -> Retrieval:
         candidates = _repository_candidates(question, words, issues)
     else:
         candidates = _manifest_candidates(source_root, question, issues)
-    ranked = heapq.nlargest(MAX_PASSAGES, candidates, key=lambda candidate: (candidate[1]["primary"], candidate[0]))
+    scoped = (candidate for candidate in candidates if _in_locator_scope(candidate[1], locators))
+    ranked = heapq.nlargest(MAX_PASSAGES, scoped, key=lambda candidate: (candidate[1]["primary"], candidate[0]))
     passages = [passage for _, passage in ranked]
     if any(passage["primary"] for passage in passages):
         status: Status = "primary_evidence"
-    elif passages:
+    elif passages or locators:
         status = "locator_only"
     elif issues:
         status = "access_failure"
     else:
         status = "no_match"
-    return {"status": status, "passages": passages, "issues": sorted(issues)}
+    result: Retrieval = {"status": status, "passages": passages, "issues": sorted(issues)}
+    if locators:
+        result["locators"] = [match.locator for match in locators]
+    return result

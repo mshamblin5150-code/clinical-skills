@@ -29,6 +29,7 @@ KEY_LINE = re.compile(
 
 
 ANNOTATED_CHOICE = re.compile(r"(?:\(correct(?: answer)?\)|\[correct(?: answer)?\]|[✓✔✅])\s*$", re.I)
+SOURCE_GAPS = {"no_match", "locator_only", "access_failure", "insufficient_evidence"}
 
 
 def parse_items(raw):
@@ -174,6 +175,8 @@ def checked_result(item, packet, decision):
     result["citations"] = [{k: v for k, v in passages[i].items() if k != "text"} for i in ids]
     result["retrieved"] = [{k: p[k] for k in ("id", "title", "section", "url", "primary", "version") if k in p}
                            for p in packet["passages"]]
+    if result["status"] in SOURCE_GAPS and packet.get("locators"):
+        result["locators"] = packet["locators"]
     result["reviewed_at"] = datetime.now(timezone.utc).isoformat()
     result["evidence_digest"] = packet_digest(packet)
     result["retrieval_status"] = packet["status"]
@@ -272,11 +275,11 @@ def review_queue(saved):
         group = "adjudicate"
         if status == "missing_detail":
             group = "clarify"
-        elif status in {"no_match", "locator_only", "access_failure", "insufficient_evidence"}:
+        elif status in SOURCE_GAPS:
             group = "check_sources"
         elif status in {"local_model_error", "invalid_model_response"}:
             group = "retry"
-        groups[group].append({k: item[k] for k in ("id", "question", "status", "reason", "retrieved") if k in item})
+        groups[group].append({k: item[k] for k in ("id", "question", "status", "reason", "retrieved", "locators") if k in item})
     return groups
 
 
@@ -290,6 +293,9 @@ def render_summary(result):
             lines.append(item["reason"])
         for citation in item.get("citations", []):
             lines.append(f"{citation['title']}, {citation['section']} — {citation['url']}")
+        for locator in item.get("locators", []):
+            lines.append(f"Official source locator · {locator['title']}, {locator['section']} — {locator['url']}")
+            lines.append(locator["access"])
     return "\n".join(lines)
 
 

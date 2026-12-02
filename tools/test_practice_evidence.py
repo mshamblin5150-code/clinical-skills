@@ -41,6 +41,9 @@ class PracticeEvidenceTests(unittest.TestCase):
         snapshot = patch("practice_evidence_snapshot.snapshot_root", return_value=self.root / "snapshot")
         snapshot.start()
         self.addCleanup(snapshot.stop)
+        output = patch("practice_evidence.output_root", return_value=self.root / "output")
+        output.start()
+        self.addCleanup(output.stop)
 
     def write_manifest(self, *rows: dict[str, str | bool]) -> None:
         (self.corpus / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
@@ -84,6 +87,79 @@ class PracticeEvidenceTests(unittest.TestCase):
             for passage in result["passages"]
         ))
         self.assertTrue(all(not passage["primary"] for passage in result["passages"]))
+
+    def test_external_locator_is_separate_from_passages_and_custom_corpus(self) -> None:
+        reference = self.root / "reference"
+        reference.mkdir()
+        (reference / "blind-practice-locators.json").write_text(json.dumps([{
+            "id": "amber-guide", "title": "Official amber specimen guidance", "section": "Intake recommendations",
+            "url": "https://example.org/amber", "terms": ["amber specimen"],
+            "access": "Open the guidance and find Intake recommendations.",
+        }]))
+        self.write_manifest()
+        with patch("practice_evidence.REPO_ROOT", self.root):
+            default = retrieve("What governs amber specimen intake?")
+            custom = retrieve("What governs amber specimen intake?", self.corpus)
+        self.assertEqual(default["passages"], [])
+        self.assertEqual(default["locators"], [{"id": "amber-guide", "title": "Official amber specimen guidance",
+            "section": "Intake recommendations", "url": "https://example.org/amber",
+            "access": "Open the guidance and find Intake recommendations."}])
+        self.assertNotIn("locators", custom)
+
+    def test_default_private_primary_requires_current_exact_bytes(self) -> None:
+        source_dir = self.root / "output" / "practice-sources"
+        source_dir.mkdir(parents=True)
+        text = "The amber specimen uses the violet tray during intake."
+        passage = source_dir / "specimen.txt"
+        passage.write_text(text)
+        row = record("specimen.txt", topic="amber specimen intake", observed=date.today().isoformat(),
+                     sha256=sha256(text.encode()).hexdigest())
+        manifest = source_dir / "manifest.json"
+        manifest.write_text(json.dumps([row]))
+        self.write_manifest()
+        question = "Which violet tray is used for amber specimen intake?"
+        with patch("practice_evidence.output_root", return_value=source_dir.parent), patch("practice_evidence.REPO_ROOT", self.root):
+            verified = retrieve(question)
+            explicit = retrieve(question, self.corpus)
+            passage.write_text(f"{text} Changed.")
+            changed = retrieve(question)
+            passage.write_text(text)
+            manifest.write_text(json.dumps([{**row, "observed": "2000-01-01"}]))
+            stale = retrieve(question)
+        self.assertEqual(verified["status"], "primary_evidence")
+        self.assertEqual(verified["passages"][0]["text"], text)
+        self.assertEqual(verified["passages"][0]["freshness"], "authorized_local_observed")
+        self.assertEqual(verified["passages"][0]["edition_observed"], row["observed"])
+        self.assertEqual(explicit["passages"], [])
+        for rejected in (changed, stale):
+            self.assertEqual(rejected["passages"], [])
+            self.assertIn("local_source_unverified", rejected["issues"])
+
+    def test_named_authority_refuses_other_publishers_without_hiding_topical_cross_authority_sources(self) -> None:
+        reference = self.root / "reference"
+        reference.mkdir()
+        (reference / "blind-practice-locators.json").write_text(json.dumps([{
+            "id": "amber-guide", "title": "Standards Board guide", "section": "Intake recommendations",
+            "url": "https://board.example.org/amber", "terms": ["amber specimen", "violet sample"],
+            "access": "Open the publisher's Intake recommendations.", "authorities": ["Standards Board"],
+        }]))
+        private = self.root / "output" / "practice-sources"
+        private.mkdir(parents=True)
+        text = "Use the violet tray during the intake of a violet sample."
+        (private / "specimen.txt").write_text(text)
+        prior = record("specimen.txt", url="https://other.example.org/specimen", topic="violet sample intake",
+                       observed=date.today().isoformat(), sha256=sha256(text.encode()).hexdigest())
+        manifest = private / "manifest.json"
+        manifest.write_text(json.dumps([prior]))
+        with patch("practice_evidence.REPO_ROOT", self.root):
+            named = retrieve("What does the Standards Board advise for amber specimen intake?")
+            open_scope = retrieve("What does the guidance advise for amber specimen intake?")
+            manifest.write_text(json.dumps([{**prior, "url": "https://board.example.org/amber#intake"}]))
+            authoritative = retrieve("What does the Standards Board advise for amber specimen intake?")
+        self.assertEqual(named["passages"], [])
+        self.assertEqual(named["locators"][0]["url"], "https://board.example.org/amber")
+        self.assertEqual(open_scope["passages"][0]["text"], text)
+        self.assertEqual(authoritative["passages"][0]["text"], text)
 
     def test_index_excerpt_uses_observed_page_and_excludes_superseded_edition(self) -> None:
         publisher = self.corpus / "AHA ACC"
