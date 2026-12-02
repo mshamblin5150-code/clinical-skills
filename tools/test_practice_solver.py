@@ -69,6 +69,30 @@ def model_server(replies, model="openai/gpt-oss-20b"):
 
 
 class PracticeSolverTests(unittest.TestCase):
+    def test_closed_elapsed_threshold_can_establish_that_an_action_is_not_due(self):
+        rule = "For eligible operators, renew the permit once the latest inspection is at least ten years old."
+        item = {**ITEM, "question": "An eligible operator had the latest inspection seven years ago. Is renewal required today?",
+                "choices": ["Perform renewal now", "No renewal due today"]}
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        with model_server(["A", "A", "N", "Y", "A", "B", "N", "Z"]) as requests:
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["reason"], result["citations"]),
+                         ("answered", "No renewal due today", rule, ["protocol"]))
+        self.assertTrue(any("7 years is less than 10 years" in request["messages"][1]["content"]
+                            for _, request in requests))
+
+    def test_prior_action_option_does_not_overstate_general_rule_for_unknown_history(self):
+        rule = "Issue an appropriate operator permit for applicants with unknown permit history."
+        item = {**ITEM, "question": "The applicant's prior permit history is unknown. What applies today?",
+                "choices": ["Renew the permit", "Wait indefinitely"]}
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        with model_server(CONFIRMED):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("unsupported_option", None, ["protocol"]))
+        self.assertIn(rule, result["reason"])
+        self.assertIn("Renew the permit", result["reason"])
+
     def test_production_open_answer_attests_a_paraphrase_to_the_exact_witness(self):
         item = {**ITEM, "choices": []}
         with model_server(["Use the amber marker.", "Assign amber.", "Y", "A"]) as requests:

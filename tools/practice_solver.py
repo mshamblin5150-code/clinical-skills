@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from console_codec import require_python_floor, use_utf8
 from practice_age_rows import GRADE_HEADER, QUESTION_AGE, select_age_row
-from practice_numbers import comparisons
+from practice_numbers import ELAPSED_MINIMUM, comparisons, elapsed_below_minimum, elapsed_rule_scope
 
 
 MODEL = "openai/gpt-oss-20b"
@@ -57,6 +57,14 @@ PASTED_CHOICE_LABEL = re.compile(r"^\s*(?:\([A-L1-9]\)|[A-L1-9][.):])\s+")
 CONDITIONAL = re.compile(
     r"\b(?:if|when|unless|before|after|except|who|whose|without|with|not|never|none|no|only|"
     r"aged|at least|more than|less than|greater than|under|over)\b", re.IGNORECASE,
+)
+PRIOR_ACTION = re.compile(
+    r"\b(?:boosters?|renew(?:al|ing|ed)?|repeat(?:ed|ing)?|reissue(?:d)?|resubmit(?:ted)?|"
+    r"follow[- ]up|(?:second|additional)\s+(?:dose|visit|attempt))\b", re.I,
+)
+UNKNOWN_PRIOR_ACTION = re.compile(
+    r"\b(?:unknown|unconfirmed|undocumented|uncertain)\b[^.;]{0,65}\bhistory\b"
+    r"|\bno\s+(?:documented\s+)?(?:prior|previous)\b", re.I,
 )
 
 COMMON_PROMPT = (
@@ -447,12 +455,55 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             reason = f"The scenario lacks information required by this source condition: {condition}" if clarify_missing_detail else condition
         return Decision("missing_detail", None, reason, (citation,), (digest,))
 
+    missing_result = r"(?:has|have|contains?) no\s+(?P<assessment>(?:\w+\s+){1,5})(?:results?|readings?|measurements?)"
+    omission_cue = re.compile(
+        r"\b(?:omit(?:s|ted)?|unknown|unspecified|undisclosed|unreported|unavailable|"
+        rf"{missing_result}|not\s+(?:describe|provided|stated|specified|recorded|reported|"
+        r"disclosed|documented|known|available))\b", re.I,
+    )
+
+    def explain_threshold_pair(decision: Decision, span_id: str, rule: str, omission: str) -> Decision:
+        if not ELAPSED_MINIMUM.search(rule):
+            return decision
+        alternatives = dict(zip(OPTION_LETTERS, (
+            (other, quote, comparison) for other, quote in relevant_witnesses(packet, decision.citations[0])
+            if other != span_id and (comparison := elapsed_below_minimum(packet.question, quote)) is not None
+        )))
+        if not alternatives:
+            return decision
+        try:
+            label = ask("missing_threshold_pair", (
+                "Choose an alternative rule for the same decision and elapsed event. The omitted fact must determine "
+                "which rule applies, every other required condition must be established, and the stated interval must "
+                "meet the first rule's minimum while falling below the alternative's minimum. Use X if no alternative "
+                "meets all these conditions."), "".join(alternatives) + "X", Question=packet.question,
+                **{"Unknown fact": omission, "First rule": rule,
+                   "Alternatives": {code: [quote, comparison] for code, (_, quote, comparison) in alternatives.items()}})
+        except Unresolved:
+            return decision
+        if label == "X":
+            return decision
+        other, quote, comparison = alternatives[label]
+        witnesses = (*decision.witnesses, sha256(quote.encode()).hexdigest())
+        stages[-1].update(citations=list(decision.citations), span_ids=[span_id, other], quote_sha256=list(witnesses))
+        reason = f"{omission}\nThe source gives two thresholds depending on that detail.\n{rule}\n{quote}\n{comparison}"
+        return Decision(decision.status, None, reason, decision.citations, witnesses)
+
     def prove_missing(passage: Passage | None, witness: tuple[str, str] | None = None) -> Decision:
         fallback = Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", packet.question)
+        omissions = [sentence for sentence in sentences if len(sentence) <= 450 and omission_cue.search(sentence)][:4]
         try:
             if witness is None:
                 scope = (passage,) if passage else primary.values()
                 spans = [span for source in scope for span in relevant_witnesses(packet, source.id)]
+                named = re.search(rf"\b{missing_result}\b", omissions[0], re.I) if len(omissions) == 1 else None
+                if named:
+                    terms = set(re.findall(r"\b\w{3,}\b", named["assessment"].casefold()))
+                    gates = [span for span in spans if re.search(r"\b(?:if|unless|only when|only after)\b", span[1], re.I)
+                             and len(terms & set(re.findall(r"\b\w{3,}\b", span[1].casefold()))) >= min(2, len(terms))]
+                    if gates:
+                        spans = gates
                 snippets = dict(zip(OPTION_LETTERS, spans))
                 label = ask("missing_witness_selector", (
                     "Select a sentence with a prerequisite whose unknown value prevents deciding this question. The rule "
@@ -465,12 +516,6 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                     return fallback
                 witness = snippets[label]
             span_id, condition = witness
-            omission_cue = re.compile(
-                r"\b(?:omit(?:s|ted)?|unknown|unspecified|undisclosed|unreported|unavailable|"
-                r"not\s+(?:provided|stated|specified|recorded|reported|disclosed|documented|known|available))\b", re.I,
-            )
-            sentences = re.split(r"(?<=[.!?])\s+|\n+", packet.question)
-            omissions = [sentence for sentence in sentences if len(sentence) <= 450 and omission_cue.search(sentence)][:4]
             if len(omissions) > 1:
                 labels = dict(zip(OPTION_LETTERS, omissions))
                 code = ask("missing_omission_selector", (
@@ -526,7 +571,10 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             return fallback
         if confirmed != "Y":
             return fallback
-        return missing_condition(span_id, condition, omission)
+        decision = missing_condition(span_id, condition, omission)
+        if omission is not None:
+            return explain_threshold_pair(decision, span_id, condition, omission)
+        return decision
 
     def prove_conflict() -> Decision:
         fallback = Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
@@ -596,20 +644,35 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                         citations, digests)
 
     def abstain(passage: Passage | None = None) -> Decision:
+        explicit = re.compile(r"\b(?:insufficient\s+(?:clinical\s+)?evidence|evidence\s+is\s+insufficient)\b", re.I)
+        witnesses = dict(zip(OPTION_LETTERS, (
+            (span, quote) for source in ((passage,) if passage else primary.values())
+            for span, quote in relevant_witnesses(packet, source.id) if explicit.search(quote)
+        )))
+        if witnesses:
+            witness_label = ask("clinical_insufficiency_witness", (
+                "Select the source rule that explicitly finds the clinical evidence insufficient for the exact "
+                "population and decision asked about. It must express the authority's conclusion about the evidence. "
+                "Use X for a different population or decision, a missing individual result, missing source access, "
+                "or a quotation that does not actually make an insufficiency finding."),
+                "".join(witnesses) + "X", Question=packet.question,
+                **{"Source rules": {label: quote for label, (_, quote) in witnesses.items()}})
+            if witness_label != "X":
+                span, quote = witnesses[witness_label]
+                source_id = packet.spans[span][0]
+                digest = sha256(quote.encode()).hexdigest()
+                stages[-1].update(citations=[source_id], span_id=span, quote_sha256=[digest])
+                return Decision("clinical_insufficient_evidence", None, quote, (source_id,), (digest,))
         code = ask("classify_abstention", (
             "Why can the item not be decided? M means a fact about the scenario that the decision turns on is "
             "missing. Use C when two otherwise applicable primary rules disagree. Use I when the source explicitly "
             "finds insufficient clinical evidence for this precise setting. In all other cases use X."),
             "MCIX", Question=packet.question, Sources=source_texts)
-        statuses = {"M": "missing_detail", "C": "conflicting_guidance", "I": "clinical_insufficient_evidence",
-                    "X": "insufficient_evidence"}
-        status = statuses[code]
-        if status == "missing_detail":
+        if code == "M":
             return prove_missing(passage)
-        if status == "conflicting_guidance":
+        if code == "C":
             return prove_conflict()
-        reason = UNSETTLED_REASONS.get(status, "The supplied primary passages do not establish a recommendation for this scenario.")
-        return Decision(status, None, reason, (), ())
+        return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
 
     source = ask("source_selector", "Select the source passage that governs this question. Use X if none has an applicable rule.",
                  "".join(primary) + "X", Question=packet.question, Sources=source_texts)
@@ -646,6 +709,9 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         reader_context["Table header"] = passage.table_header
     if facts:
         reader_context["Comparison facts"] = facts
+    threshold = elapsed_below_minimum(packet.question, quote)
+    threshold_scope = elapsed_rule_scope(quote) if threshold is not None else None
+    threshold_applies = False
     if CONDITIONAL.search(quote):
         condition = ask("qualifier_grounding", (
             "Determine whether the question establishes every prerequisite of the selected rule for the stated scenario. "
@@ -656,8 +722,17 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             Question=packet.question, **reader_context)
         if condition == "U":
             return prove_missing(passage, (span_id, quote))
-        if condition == "N":
+        if threshold_scope is not None:
+            threshold_applies = ask("threshold_scope_verifier", (
+                "Does the scenario establish all of the source's stated scope conditions? Select Y if each scope "
+                "condition is established. Select N if any scope condition is missing or contradicted."), "YN",
+                Scenario=packet.question, **{"Source scope": threshold_scope}) == "Y"
+        if not threshold_applies and (condition == "N" or threshold_scope is not None):
+            if omission_cue.search(packet.question):
+                return prove_missing(passage)
             return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
+    if threshold_applies:
+        reader_context["Closed timing rule result"] = f"{threshold} The documented action is not due under this rule for the stated interval."
 
     options = dict(zip(OPTION_LETTERS, packet.choices.items()))
     visible_options = {code: text for code, (_, text) in options.items()}
@@ -666,6 +741,11 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     if selected == "X":
         return abstain(passage)
     option_id, answer = options[selected]
+    if PRIOR_ACTION.search(answer) and UNKNOWN_PRIOR_ACTION.search(quote) and not PRIOR_ACTION.search(quote):
+        stages.append({"stage": "option_precision", "status": "prior_action_unestablished", "citations": [passage.id],
+                       "quote_sha256": [witness_digest]})
+        reason = f"{quote}\nThe option “{answer}” assumes a prior step. The source establishes the action above without establishing that assumption."
+        return Decision("unsupported_option", None, reason, (passage.id,), (witness_digest,))
     reversed_options = dict(zip(OPTION_LETTERS, reversed(list(options.values()))))
     checked = ask("blind_verifier", ("Independently choose the one option the evidence establishes for the exact "
         "conditions stated. Use X if none qualifies."), "".join(reversed_options) + "X", **reader_context,
