@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+import practice_evidence
 
 import guidelines_index
 from guidelines_manifest_test_support import trusted_extraction_producer
@@ -47,6 +48,31 @@ class PracticeEvidenceTests(unittest.TestCase):
 
     def write_manifest(self, *rows: dict[str, str | bool]) -> None:
         (self.corpus / "manifest.json").write_text(json.dumps(rows), encoding="utf-8")
+
+    def test_followup_reads_one_document_edition_and_refuses_changed_bytes(self):
+        overview = "Amber specimen clearance guide: amber specimen clearance describes the administrative path."
+        gate = "For amber specimen clearance, the inspector must approve the release certificate first."
+        path = self.corpus / "guide.txt"
+        path.write_text(f"{overview}\n\n{gate}")
+        competing = "Amber specimen clearance: bypass the authority.\n\nAmber specimen clearance: skip the certificate."
+        (self.corpus / "other.txt").write_text(competing)
+        (self.corpus / "other-query.txt").write_text(competing)
+        (self.corpus / "other-port.txt").write_text(competing)
+        original = record("guide.txt", topic="amber specimen clearance", url="https://example.org/guide?id=1")
+        self.write_manifest(
+            original,
+            {**original, "path": "other.txt", "version": "2025"},
+            {**original, "path": "other-query.txt", "url": "https://example.org/guide?id=2"},
+            {**original, "path": "other-port.txt", "url": "https://example.org:8443/guide?id=1"},
+        )
+        question = "Which rule governs amber specimen clearance?"
+        packet = retrieve(question, self.corpus)
+        anchor = next(p for p in packet["passages"] if p["source_path"] == "guide.txt")
+        self.assertEqual(anchor["text"], overview)
+        result = practice_evidence.lookup_again(question, packet, self.corpus, anchor["id"])
+        self.assertEqual([p["text"] for p in result], [gate])
+        path.write_text(f"{overview}\n\n{gate} Changed independently.")
+        self.assertEqual(practice_evidence.lookup_again(question, packet, self.corpus, anchor["id"]), [])
 
     def test_failed_governing_read_is_not_replaced_by_an_incidental_match(self):
         (self.corpus / "other.md").write_text("A negative test is reviewed on Monday.", encoding="utf-8")

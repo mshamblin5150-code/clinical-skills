@@ -9,6 +9,24 @@
     "access": "Open the CDC guidance and read the wound category, vaccination history, and applicable vaccination or TIG section. Confirm access to the section before citing it."
   },
   {
+    "id": "cdc-group-a-strep",
+    "title": "CDC Clinical Guidance for Group A Streptococcal Pharyngitis",
+    "section": "Diagnosis — Differential diagnosis; Diagnosis — Testing and diagnosis; Treatment",
+    "url": "https://www.cdc.gov/group-a-strep/hcp/clinical-guidance/strep-throat.html",
+    "authorities": ["cdc", "centers for disease control and prevention", "u s centers for disease control and prevention"],
+    "terms": ["strep throat", "group a strep", "streptococcal pharyngitis", "rapid antigen detection test", "negative radt"],
+    "access": "Open the CDC diagnosis section and applicable age group for RADT and culture decisions. Run the CDC practice-source setup to make the approved sections available locally."
+  },
+  {
+    "id": "cdc-hepatitis-b-vaccine",
+    "title": "CDC Hepatitis B Vaccine Administration",
+    "section": "Who should be vaccinated",
+    "url": "https://www.cdc.gov/hepatitis-b/hcp/vaccine-administration/index.html",
+    "authorities": ["cdc", "acip", "centers for disease control and prevention", "advisory committee on immunization practices"],
+    "terms": ["hepatitis b vaccine", "hepatitis b vaccination", "hepb vaccine", "hepb vaccination"],
+    "access": "Open Who should be vaccinated. Confirm the age and risk criteria and preserve the difference between should and may. The approved practice-source setup includes this section."
+  },
+  {
     "id": "uspstf-osteoporosis-screening",
     "title": "USPSTF Osteoporosis to Prevent Fractures: Screening",
     "section": "Recommendation Summary; Practice Considerations",

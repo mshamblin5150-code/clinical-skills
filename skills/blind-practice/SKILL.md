@@ -19,9 +19,11 @@ When the owner’s local guideline index is unavailable, an optional publisher s
 
 For a source gap or an additional authorized source, open [Practice evidence sources](../../reference/blind-practice-sources.md) for official sections, access terms and local evidence rules.
 
+For the approved CDC sections, run `python3 tools/practice_cdc_sources.py` from the owning repository. It refreshes the private default evidence manifest through fixed publisher URLs and sends no questions.
+
 From Home, the local OpenCode bridge accepts a whole paste with `python3 ../clinical_skills/tools/practice_opencode.py --paste`. End the paste with Ctrl-D on macOS or Linux, or Ctrl-Z and Enter on Windows. It stages a fresh session on loopback with local GPT-OSS selected, reads the exact pending message, and shows the ledger readback in the terminal. It prints the session ID and ledger path. Ordinary chat submission uses the session's own model and permissions. A user who already saved an authorized batch in a suitable local session can pass its exact session and message IDs instead.
 
-The local model endpoint is LM Studio on loopback with `openai/gpt-oss-20b`. Each item receives its own evidence packet and independent model requests. An accepted answer requires agreement and validated primary support. A missing or inaccessible source, competing decisions or a missing detail leaves an explicit unresolved row. An agent operating under an execute denial reports that limit and the direct local command. A chat-only answer cannot be described as a verified run.
+The local model endpoint is LM Studio on loopback with `openai/gpt-oss-20b`. Each item receives its own evidence packet and independent model requests. If the first packet leaves the decision unresolved, the solver can make one bounded lookup in the same governing document and edition when the verified local manifest bytes can be checked. An accepted answer requires agreement and primary support for every prerequisite that determines the decision. A missing or inaccessible source, competing decisions or a missing detail leaves an explicit unresolved row. An agent operating under an execute denial reports that limit and the direct local command. A chat-only answer cannot be described as a verified run.
 
 ## 3. Read the saved answers
 

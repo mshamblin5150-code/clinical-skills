@@ -69,6 +69,27 @@ def model_server(replies, model="openai/gpt-oss-20b"):
 
 
 class PracticeSolverTests(unittest.TestCase):
+    def test_missing_eligibility_result_is_grounded_in_the_governing_rule_in_both_formats(self):
+        overview = "Intake includes a visual inspection, with or without a calibration record."
+        rule = "Issue a permit only if the documented inspection result meets the acceptance criterion."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "overview", "text": overview, "section": "Methods overview"},
+            {**PRIMARY_PASSAGE, "id": "governing", "text": rule, "section": "Eligibility"},
+            {**PRIMARY_PASSAGE, "id": "other-edition", "text": "Issue every permit without a result.",
+             "version": "separate edition"},
+        ]}
+        for question in ("The inspection was ordered but the result is missing. What firm permit disposition is supported already?",
+                         "The inspection result hasn’t come back. What permit action should we take?"):
+            for choices in ([], ["Issue the permit regardless of the result", "Decline the permit"]):
+                with self.subTest(choices=choices, question=question), model_server(["A", "B", "M"]) as requests:
+                    result = solve_current({**ITEM, "question": question, "choices": choices}, packet)
+                self.assertEqual((result["status"], result["answer"], result["citations"]),
+                                 ("missing_detail", None, ["governing"]))
+                self.assertIn(rule, result["reason"])
+                self.assertNotIn(overview, result["reason"])
+                self.assertEqual(len(requests), 3)
+                self.assertNotIn("without a result", json.dumps(requests[1]))
+
     def test_range_straddling_different_age_rules_asks_for_age_and_attests_both(self):
         before = "For applicants ages 50 to 74, use the standard review queue."
         after = "For applicants age 75 and older, use the expedited review queue."
@@ -83,6 +104,64 @@ class PracticeSolverTests(unittest.TestCase):
         self.assertIn(before, result["reason"])
         self.assertIn(after, result["reason"])
         self.assertEqual(len(requests), 2)
+
+    def test_verbose_overview_cannot_crowd_out_a_sibling_eligibility_passage(self):
+        rule = "Use the audited queue only if the clearance result is positive."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "text": " ".join(f"Overview item {i}." for i in range(27))},
+            {**PRIMARY_PASSAGE, "id": "governing", "text": rule},
+        ]}
+        item = {**ITEM, "question": "The clearance result hasn’t come back. Which queue applies?"}
+        with model_server(["A", "B", "M"]) as requests:
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["citations"]), ("missing_detail", ["governing"]))
+        self.assertIn(rule, requests[1][1]["messages"][1]["content"])
+
+    def test_age_coverage_cannot_borrow_a_rule_from_a_different_edition(self):
+        before = "For applicants ages 70 to 74, use the standard review queue."
+        after = "For applicants age 75 and older, use the expedited review queue."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "text": before},
+            {**PRIMARY_PASSAGE, "id": "past", "version": "v3", "text": after},
+        ]}
+        for choices in ([], ["Standard review queue", "Expedited review queue"]):
+            item = {**ITEM, "question": "Age from 74 to 75. Which queue?", "choices": choices}
+            with self.subTest(choices=choices), model_server(["A"]) as requests:
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["citations"]), ("insufficient_evidence", ["protocol"]))
+            self.assertNotIn(after, result["reason"])
+            self.assertEqual(len(requests), 1)
+
+    def test_acceptance_attests_both_age_coverage_and_eligibility_in_each_format(self):
+        age_rule_text = "For applicants age under 75, use the standard review queue."
+        extra = "Use the standard review queue for applicants with valid intake clearance."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "text": age_rule_text},
+            {**PRIMARY_PASSAGE, "id": "clearance", "section": "Eligibility", "text": extra},
+        ]}
+        for choices, replies in (
+            (["Standard review queue", "Expedited review queue"], ["A", "B", "G", "Y", "B", "A", "N", "Y"]),
+            ([], ["A", "B", "G", "Standard review queue", "Use the standard review queue.", "Y", "A"]),
+        ):
+            item = {**ITEM, "question": "Age from 72 to 74. Intake clearance is valid; the desk number is missing. Which queue?",
+                    "choices": choices}
+            with self.subTest(choices=choices), model_server(replies) as requests:
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["citations"]), ("answered", ["protocol", "clearance"]))
+            self.assertEqual(result["reason"], f"{age_rule_text}\n{extra}")
+            if choices:
+                critic = requests[-2][1]["messages"][1]["content"]
+                self.assertIn("Other sources: " + json.dumps({"A": age_rule_text}), critic)
+
+    def test_descriptive_excerpt_cannot_establish_a_missing_prerequisite(self):
+        overview = "The intake form lists the green stamp and the violet tray."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": overview}]}
+        for choices, replies in (([], ["MISSING", "MISSING"]), (["Violet", "Amber"], ["X", "M"])):
+            item = {**ITEM, "question": "A specimen has a green stamp. Which tray applies?", "choices": choices}
+            with self.subTest(choices=choices), model_server(replies) as requests:
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["citations"]), ("insufficient_evidence", []))
+            self.assertEqual(len(requests), 2)
 
     def test_short_answer_range_and_unknown_age_both_stop_on_distinct_policies(self):
         before = "For applicants age under 75, use the standard review queue."

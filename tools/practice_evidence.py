@@ -35,6 +35,8 @@ MAX_QUESTION_CHARS = 8_000
 MAX_FILE_BYTES = 1_000_000
 MAX_SOURCES = 128
 MAX_LOCATORS = 3
+MAX_LOOKUP_FILES = 12
+MAX_LOOKUP_PASSAGES = 2
 LOCATOR_REGISTRY = "reference/blind-practice-locators.json"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORD = re.compile(r"[a-z\d]+")
@@ -51,6 +53,8 @@ Status = Literal["primary_evidence", "locator_only", "access_failure", "no_match
 
 class PassageTableContext(TypedDict, total=False):
     table_header: str
+    lookup_origin: str
+    document_digest: str
 
 
 class Passage(PassageTableContext):
@@ -131,6 +135,7 @@ class DocumentMatch:
     terms: dict[str, int]
     excerpt: str
     excerpt_matches: int
+    digest: str
     table_header: str | None = None
 
 
@@ -195,17 +200,21 @@ def _official_locators(question: str) -> list[LocatorMatch]:
     return [record for _, record in ranked]
 
 
-def _document_url(value: str) -> tuple[str, str]:
+def _locator_url(value: str) -> tuple[str, str]:
     parsed = urlsplit(value)
     return (parsed.hostname or "").removeprefix("www."), parsed.path.rstrip("/")
+
+
+def _document_url(value: str) -> str:
+    return value.partition("#")[0]
 
 
 def _in_locator_scope(passage: Passage, matches: list[LocatorMatch]) -> bool:
     if not passage["primary"] or not matches:
         return True
-    named_urls = {_document_url(match.locator["url"]) for match in matches if match.authority_named}
+    named_urls = {_locator_url(match.locator["url"]) for match in matches if match.authority_named}
     if named_urls:
-        return _document_url(passage["url"]) in named_urls
+        return _locator_url(passage["url"]) in named_urls
     text = _phrase_text(f"{passage['title']} {passage['topic']} {passage['section']} {passage['text']}")
     return any(phrase in text for match in matches for phrase in match.topic_phrases)
 
@@ -291,6 +300,7 @@ def _excerpt_score(text: str, query: set[str]) -> tuple[int, int]:
 
 def _manifest_candidates(
     root: Path, question: str, issues: set[str], *, public_snapshot: bool = False, verified_local: bool = False,
+    within: tuple[str, str] | None = None, exclude: frozenset[str] = frozenset(),
 ) -> Iterator[tuple[tuple[float, int], Passage]]:
     try:
         root = root.resolve()
@@ -305,6 +315,7 @@ def _manifest_candidates(
     query = set(WORD.findall(question.casefold()))
     documents: list[DocumentMatch] = []
     blocked_topic_matches = 0
+    matched_files = 0
     document_frequency: Counter[str] = Counter()
     for entry in entries:
         try:
@@ -312,8 +323,12 @@ def _manifest_candidates(
         except ValueError:
             issues.add("manifest_entry_invalid")
             continue
-        if source is None:
+        if source is None or (within is not None and (not source.primary or (_document_url(source.url), source.version) != within)):
             continue
+        matched_files += 1
+        if within is not None and matched_files > MAX_LOOKUP_FILES:
+            issues.add("document_lookup_bound_exceeded")
+            return
         try:
             text = _read(root, source.path)
         except (OSError, RuntimeError, ValueError):
@@ -321,12 +336,13 @@ def _manifest_candidates(
             if source.primary:
                 blocked_topic_matches = max(blocked_topic_matches, len(set(_words(source.topic)) & query))
             continue
+        digest = hashlib.sha256(text.encode()).hexdigest()
         if public_snapshot or (verified_local and source.primary) or "observed" in entry or "sha256" in entry:
             try:
                 observed = date.fromisoformat(entry["observed"])
                 if not 0 <= (date.today() - observed).days <= practice_evidence_snapshot.REFRESH_AFTER_DAYS:
                     raise ValueError("publisher snapshot is outside its refresh interval")
-                if hashlib.sha256(text.encode()).hexdigest() != entry["sha256"]:
+                if digest != entry["sha256"]:
                     raise ValueError("publisher snapshot changed after capture")
             except (KeyError, TypeError, ValueError):
                 issues.add("local_source_unverified" if verified_local else "snapshot_unverified")
@@ -338,15 +354,16 @@ def _manifest_candidates(
         tokens = WORD.findall(f"{source.title} {source.topic} {text}".casefold())
         matching = Counter(word for word in tokens if word in query)
         document_frequency.update(matching.keys())
-        excerpt = max(_chunks(text), key=lambda chunk: _excerpt_score(chunk, query), default="")
+        excerpt = max((chunk for chunk in _chunks(text) if chunk not in exclude),
+                      key=lambda chunk: _excerpt_score(chunk, query), default="")
         table_header = None
         if public_snapshot and source.section == "Recommendation Summary":
             age_row = select_age_row(question, text)
-            if age_row and len(age_row) + 1 + len(GRADE_HEADER) <= MAX_PASSAGE_CHARS:
+            if age_row and age_row not in exclude and len(age_row) + 1 + len(GRADE_HEADER) <= MAX_PASSAGE_CHARS:
                 excerpt = age_row
                 table_header = GRADE_HEADER
         excerpt_matches = _excerpt_score(excerpt, query)[0]
-        documents.append(DocumentMatch(source, len(tokens), dict(matching), excerpt, excerpt_matches, table_header))
+        documents.append(DocumentMatch(source, len(tokens), dict(matching), excerpt, excerpt_matches, digest, table_header))
 
     if not documents:
         return
@@ -361,6 +378,15 @@ def _manifest_candidates(
         word: math.log1p((len(documents) - count + 0.5) / (count + 0.5))
         for word, count in document_frequency.items()
     }
+    origin = "publisher_snapshot" if public_snapshot else "approved_local" if verified_local else "explicit_manifest"
+    grouped: dict[tuple[str, str], list[tuple[str, ...]]] = {}
+    for row in documents:
+        source = row.source
+        if source.primary:
+            key = (_document_url(source.url), source.version)
+            grouped.setdefault(key, []).append((source.path, source.section, source.title, source.edition_observed, row.digest))
+    fingerprints = {key: hashlib.sha256(json.dumps(sorted(values), ensure_ascii=False).encode()).hexdigest()
+                    for key, values in grouped.items()}
     for document in sorted(documents, key=lambda item: item.source.path):
         if not document.excerpt_matches:
             continue
@@ -375,7 +401,39 @@ def _manifest_candidates(
                 continue
             score += math.fsum(weights[word] for word in topic_words if word in weights)
         if score:
-            yield (score, document.excerpt_matches), document.source.passage(document.excerpt, document.table_header)
+            source = document.source
+            passage = source.passage(document.excerpt, document.table_header)
+            if source.primary:
+                passage["lookup_origin"] = origin
+                passage["document_digest"] = fingerprints[(_document_url(source.url), source.version)]
+            yield (score, document.excerpt_matches), passage
+
+
+def lookup_again(question: str, packet: Retrieval, source_root: Path | None, source_id: str) -> list[Passage]:
+    """Return new bounded excerpts from the same unchanged authorized document and edition."""
+    anchor = next((p for p in packet["passages"] if p["primary"] and p["id"] == source_id), None)
+    if anchor is None or not anchor.get("document_digest") or not anchor["version"]:
+        return []
+    origin = anchor.get("lookup_origin")
+    if source_root is not None:
+        if origin != "explicit_manifest":
+            return []
+        root = source_root
+    elif origin == "publisher_snapshot":
+        root = practice_evidence_snapshot.snapshot_root()
+    elif origin == "approved_local":
+        root = output_root() / "practice-sources"
+        if root.is_symlink():
+            return []
+    else:
+        return []
+    within = (_document_url(anchor["url"]), anchor["version"])
+    exclude = frozenset(p["text"] for p in packet["passages"] if (_document_url(p["url"]), p["version"]) == within)
+    issues: set[str] = set()
+    candidates = _manifest_candidates(root, question[:MAX_QUESTION_CHARS], issues, public_snapshot=origin == "publisher_snapshot",
+                                      verified_local=origin == "approved_local", within=within, exclude=exclude)
+    ranked = heapq.nlargest(MAX_LOOKUP_PASSAGES, candidates, key=lambda candidate: candidate[0])
+    return [passage for _, passage in ranked if passage.get("document_digest") == anchor["document_digest"]]
 
 
 def _catalog_url(citation: str) -> str:

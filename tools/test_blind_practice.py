@@ -129,6 +129,42 @@ class PracticeBatch(unittest.TestCase):
             with closing(sqlite3.connect(db)) as conn:
                 self.assertEqual(conn.execute("SELECT count(*) FROM attempts").fetchone()[0], 3)
 
+    def test_one_lookup_can_change_a_decision_only_with_a_new_citation(self):
+        old = dict(id="old", primary=True, url="https://example.org/guide", title="Guide",
+                   version="1", section="Overview", text="Routing is described below.")
+        new = dict(old, id="new", section="Routing", text="Use the violet tray.")
+        packet = {"status": "primary_evidence", "passages": [old]}
+        for cited_id, initial in (("old", "insufficient_evidence"), ("new", "insufficient_evidence"),
+                                  ("new", "missing_detail")):
+            with self.subTest(cited_id=cited_id, initial=initial), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+                def retrieve(question, source_root):
+                    return packet
+                def lookup(question, observed, source_root, source_id):
+                    self.assertEqual(observed, packet)
+                    self.assertEqual(source_id, "old")
+                    calls.append("lookup")
+                    return [new]
+                def solve(item, evidence):
+                    calls.append("solve")
+                    if evidence["passages"] == [old]:
+                        return {"status": initial, "citations": ["old"]}
+                    self.assertEqual(evidence["passages"], [old, new])
+                    return {"status": "answered", "answer": "Violet tray", "citations": [cited_id]}
+
+                db = Path(tmp) / "ledger.db"
+                items = bp.parse_items("1. Where does the specimen go?")
+                row, = bp.run(db, items, None, (), retrieve, solve, lookup=lookup)["items"]
+                recovered = initial == "insufficient_evidence" and cited_id == "new"
+                self.assertEqual(row["status"], "answered" if recovered else initial)
+                if initial == "missing_detail":
+                    self.assertNotIn("lookup", row)
+                else:
+                    self.assertEqual(row["lookup"]["status"], "recovered" if recovered else "still_unresolved")
+                self.assertEqual(row["evidence_digest"], bp.packet_digest(packet))
+                bp.run(db, items, None, (), retrieve, solve, changed=True, lookup=lookup)
+                self.assertEqual(calls, ["solve"] if initial == "missing_detail" else ["solve", "lookup", "solve"])
+
     def test_concurrent_writer_leaves_the_ledger_intact(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "ledger.db"
