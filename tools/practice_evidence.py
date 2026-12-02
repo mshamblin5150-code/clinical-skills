@@ -18,7 +18,7 @@ from datetime import date
 from itertools import pairwise
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from subprocess import SubprocessError
-from typing import Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict
 from urllib.parse import urlsplit
 
 import artifact_provenance
@@ -30,6 +30,9 @@ from practice_age_rows import GRADE_HEADER, select_age_row
 import practice_evidence_snapshot
 from practice_scope import absent_context, contradicts_context
 from repo_root import output_root
+
+if TYPE_CHECKING:
+    from practice_publisher_lookup import PublisherLookup
 
 MAX_PASSAGES = 4
 MAX_PASSAGE_CHARS = 700
@@ -43,6 +46,7 @@ DECLARED_LIMITS = (
     "Retrieval ranks bounded available passages; a missing passage is not a clinical evidence verdict.",
     "Publisher metadata and threshold locators do not establish primary support.",
     "Follow-up reads one unchanged manifest document and edition within the original source set.",
+    "Live acquisition sends only fixed approved document URLs and makes up to three requests per batch.",
 )
 LOCATOR_REGISTRY = "reference/blind-practice-locators.json"
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -434,7 +438,7 @@ def _decision_excerpt_score(text: str, query: set[str], requested: set[tuple[str
 
 def _manifest_candidates(
     root: Path, question: str, issues: set[str], *, public_snapshot: bool = False, verified_local: bool = False,
-    within: tuple[str, str] | None = None, exclude: frozenset[str] = frozenset(),
+    within: tuple[str, str] | None = None, exclude: frozenset[str] = frozenset(), publisher_url: str | None = None,
 ) -> Iterator[tuple[tuple[float, int], Passage]]:
     try:
         root = root.resolve()
@@ -448,6 +452,11 @@ def _manifest_candidates(
 
     query = set(WORD.findall(question.casefold()))
     requested = _requested_pairs(re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1]) if within else set()
+    publisher_sections: frozenset[str] = frozenset()
+    if publisher_url is not None:
+        from practice_publisher_lookup import approved_sections
+
+        publisher_sections = approved_sections(publisher_url)
     documents: list[DocumentMatch] = []
     blocked_topic_matches = 0
     matched_files = 0
@@ -459,6 +468,8 @@ def _manifest_candidates(
             issues.add("manifest_entry_invalid")
             continue
         if source is None or (within is not None and (not source.primary or (_document_url(source.url), source.version) != within)):
+            continue
+        if publisher_url is not None and (not source.primary or source.url != publisher_url or source.section not in publisher_sections):
             continue
         matched_files += 1
         if within is not None and matched_files > MAX_LOOKUP_FILES:
@@ -513,7 +524,8 @@ def _manifest_candidates(
         word: math.log1p((len(documents) - count + 0.5) / (count + 0.5))
         for word, count in document_frequency.items()
     }
-    origin = "publisher_snapshot" if public_snapshot else "approved_local" if verified_local else "explicit_manifest"
+    origin = ("approved_publisher_lookup" if publisher_url else "publisher_snapshot" if public_snapshot
+              else "approved_local" if verified_local else "explicit_manifest")
     grouped: dict[tuple[str, str], list[tuple[str, ...]]] = {}
     for row in documents:
         source = row.source
@@ -550,6 +562,9 @@ def lookup_again(question: str, packet: Retrieval, source_root: Path | None, sou
     if anchor is None or not anchor.get("document_digest") or not anchor["version"]:
         return []
     origin = anchor.get("lookup_origin")
+    public_snapshot = origin == "publisher_snapshot"
+    verified_local = origin == "approved_local"
+    publisher_url = None
     if source_root is not None:
         if origin != "explicit_manifest":
             return []
@@ -560,13 +575,25 @@ def lookup_again(question: str, packet: Retrieval, source_root: Path | None, sou
         root = output_root() / "practice-sources"
         if root.is_symlink():
             return []
+    elif origin == "approved_publisher_lookup":
+        from practice_publisher_lookup import APPROVED_URLS, CACHE_NAME, USPSTF_STATEMENTS, document_path
+
+        publisher_url = anchor["url"]
+        if publisher_url not in APPROVED_URLS:
+            return []
+        cache = output_root() / CACHE_NAME
+        root = document_path(cache, publisher_url)
+        if cache.parent.is_symlink() or cache.is_symlink() or root.is_symlink():
+            return []
+        public_snapshot = publisher_url in USPSTF_STATEMENTS
+        verified_local = not public_snapshot
     else:
         return []
     within = (_document_url(anchor["url"]), anchor["version"])
     exclude = frozenset(p["text"] for p in packet["passages"] if (_document_url(p["url"]), p["version"]) == within)
     issues: set[str] = set()
-    candidates = _manifest_candidates(root, question[:MAX_QUESTION_CHARS], issues, public_snapshot=origin == "publisher_snapshot",
-                                      verified_local=origin == "approved_local", within=within, exclude=exclude)
+    candidates = _manifest_candidates(root, question[:MAX_QUESTION_CHARS], issues, public_snapshot=public_snapshot,
+                                      verified_local=verified_local, within=within, exclude=exclude, publisher_url=publisher_url)
     ranked = heapq.nlargest(MAX_LOOKUP_PASSAGES, candidates, key=lambda candidate: candidate[0])
     return [passage for _, passage in ranked if passage.get("document_digest") == anchor["document_digest"]]
 
@@ -695,7 +722,57 @@ def _rank_default(
     return ranked
 
 
-def retrieve(question: str, source_root: Path | None = None) -> Retrieval:
+def _publisher_target(question: str, scope: LocatorScope, absences: tuple[str, ...]) -> str | None:
+    from practice_cdc_sources import DOCUMENTS
+    from practice_publisher_lookup import APPROVED_URLS
+
+    matched = {_document_url(rule.locator["url"]) for rule in scope.matches}
+    if matched:
+        url = next(iter(matched)) if len(matched) == 1 else None
+        return url if url in APPROVED_URLS else None
+    if scope.routed_urls or scope.issuer_hosts != {"cdc.gov"}:
+        return None
+    generic = {"cdc", "clinical", "guidance", "management", "recommendation", "recommendations", "treatment"}
+    terms = set(_words(question)) - generic
+    candidates = sorted(
+        (len(terms.intersection(_words(f"{title} {topic}"))), url)
+        for url, (title, topic, _) in DOCUMENTS.items() if not contradicts_context(absences, title)
+    )
+    if not candidates:
+        return None
+    score, url = candidates[-1]
+    return url if score >= 2 and (len(candidates) == 1 or score > candidates[-2][0]) else None
+
+
+def _publisher_candidates(
+    question: str, url: str, scope: LocatorScope, absences: tuple[str, ...], issues: set[str],
+    lookup: PublisherLookup | None,
+) -> list[tuple[tuple[float, int], Passage]]:
+    from practice_publisher_lookup import CACHE_NAME, USPSTF_STATEMENTS, document_path
+
+    cache = lookup.root if lookup else output_root() / CACHE_NAME
+    root = document_path(cache, url)
+
+    def read() -> list[tuple[tuple[float, int], Passage]]:
+        if cache.parent.is_symlink() or cache.is_symlink() or root.is_symlink() or not root.is_dir():
+            return []
+        summary = url in USPSTF_STATEMENTS
+        return [candidate for candidate in _manifest_candidates(
+            root, question, issues, public_snapshot=summary, verified_local=not summary, publisher_url=url,
+        ) if _in_locator_scope(candidate[1], scope)
+            and not contradicts_context(absences, candidate[1]["title"], candidate[1]["section"])]
+
+    cached = read()
+    if not cached and lookup is not None:
+        acquired = lookup.acquire(url)
+        if acquired:
+            cached = read()
+        elif acquired is False:
+            issues.add("approved_publisher_lookup_unavailable")
+    return cached
+
+
+def retrieve(question: str, source_root: Path | None = None, *, publisher_lookup: PublisherLookup | None = None) -> Retrieval:
     """Return excerpts scoped to a question and any access issues observed."""
     question = question[:MAX_QUESTION_CHARS]
     words = _words(question)
@@ -713,7 +790,14 @@ def retrieve(question: str, source_root: Path | None = None) -> Retrieval:
     ))
     if source_root is None:
         request = re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1]
-        ranked = _rank_default(list(scoped), request)
+        available = list(scoped)
+        target = _publisher_target(question, scope, absences) if words else None
+        recovered = _publisher_candidates(question, target, scope, absences, issues, publisher_lookup) if (
+            target and not any(p["primary"] and _document_url(p["url"]) == target for _, p in available)
+        ) else []
+        ranked = _rank_default(available + recovered, request)
+        if recovered and not any(p["url"] == target for _, p in ranked):
+            ranked[-1:] = _rank_default(recovered, request)[:1]
     else:
         ranked = heapq.nlargest(MAX_PASSAGES, scoped, key=lambda candidate: (candidate[1]["primary"], candidate[0]))
     passages = [passage for _, passage in ranked]

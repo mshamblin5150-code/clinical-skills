@@ -260,6 +260,103 @@ class PracticeSolverTests(unittest.TestCase):
         self.assertIn(after, result["reason"])
         self.assertEqual(len(requests), 2)
 
+    def test_disputed_scenario_facts_run_the_same_governing_eligibility_proof(self):
+        rule = "Use the audited queue only if the clearance result is positive."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        for statement in (
+            "The clearance result is unverified.",
+            "The report does not establish whether the clearance result is positive.",
+            "Two notes disagree on whether the clearance result was positive.",
+        ):
+            item = {**ITEM, "question": f"{statement} Which queue can be selected now?",
+                    "choices": ["Audited queue", "Standard queue"]}
+            with self.subTest(statement=statement), model_server(["A", "A", "M"]) as requests:
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["answer"], result["citations"]),
+                             ("missing_detail", None, ["protocol"]))
+            self.assertIn(statement, result["reason"])
+            self.assertIn(rule, result["reason"])
+            self.assertEqual(len(requests), 3)
+
+    def test_disputed_fact_can_be_irrelevant_under_an_applicable_rule(self):
+        rule = "Use the standard queue for every application regardless of clearance result."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        item = {**ITEM, "question": "Two notes disagree on whether clearance was approved. Which queue is required?",
+                "choices": ["The standard queue", "The audited queue"]}
+        with model_server(["A", "A", "G", "B", "Y", "A", "N", "Y"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("answered", "The standard queue", ["protocol"]))
+        self.assertEqual(result["reason"], rule)
+
+    def test_choice_cannot_turn_one_allowed_branch_into_a_rule_for_both(self):
+        rule = "Use the standard queue after the inspection is complete."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        item = {**ITEM, "question": "Two notes disagree on whether inspection is complete. Which queue is certain?",
+                "choices": ["The standard queue regardless of whether inspection is complete", "Do not queue"]}
+        replies = iter(["A", "A", "G", "Y", "B", "A", "N", "Y"])
+
+        def reader(task, fields, labels, port, timeout):
+            if "Disputed scenario fact" in fields:
+                return "N"
+            return next(replies)
+
+        with patch("practice_solver.single_letter", side_effect=reader):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("insufficient_evidence", None, []))
+        self.assertIn("Two notes disagree on whether inspection is complete.", result["reason"])
+
+    def test_source_access_failure_reports_the_disputed_fact_without_citing_a_rule(self):
+        item = {**ITEM, "question": "The clearance result is unverified. Which queue applies?"}
+        with model_server([]) as requests:
+            result = solve_current(item, {"status": "access_failure", "passages": []})
+        self.assertEqual((result["status"], result["answer"], result["citations"]), ("access_failure", None, []))
+        self.assertIn("The clearance result is unverified.", result["reason"])
+        self.assertEqual(requests, [])
+
+    def test_disputed_branches_cannot_be_released_by_agreement_alone(self):
+        cases = (
+            ("Two notes disagree on whether the inspection is underway or complete. Which decision is definite?",
+             "Use the standard queue for completed inspections.",
+             "There is no distinction between an underway inspection and a completed inspection", False),
+            ("The inspection is unverified. Which decision is definite?",
+             "Use the standard queue after inspection.",
+             "The inspection is verified", True),
+            ("The application stage is unverified. Which decision is definite?",
+             "The office receives applications in two programs.",
+             "The ordinary processing period definitely applies", False),
+        )
+        for question, rule, unsupported, conditional in cases:
+            packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+            item = {**ITEM, "question": question, "choices": ["A different action", unsupported]}
+            replies = ["A", "A", "G", *(["Y"] if conditional else []), "B", "Y", "A", "N", "Y"]
+            with self.subTest(question=question), patch("practice_solver.single_letter", side_effect=replies):
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["answer"], result["citations"]),
+                             ("insufficient_evidence", None, []))
+
+    def test_disputed_branches_can_agree_when_the_rule_names_both(self):
+        rule = "Use the standard queue for underway and completed inspections."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        choice = "There is no distinction between an underway inspection and a completed inspection"
+        item = {**ITEM, "question": "Two notes disagree on whether the inspection is underway or complete. Which queue is certain?",
+                "choices": ["A different action", choice]}
+        with model_server(["A", "A", "G", "B", "Y", "A", "N", "Y"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("answered", choice, ["protocol"]))
+
+    def test_waiting_for_verification_does_not_claim_the_fact_is_verified(self):
+        rule = "Do not issue a permit until the inspection is verified."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        choice = "Withhold the permit until the inspection is verified"
+        item = {**ITEM, "question": "The inspection is unverified. What hold does the rule require?",
+                "choices": ["Issue the permit", choice]}
+        with model_server(["A", "A", "G", "Y", "B", "Y", "A", "N", "Y"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"]), ("answered", choice))
+
     def test_verbose_overview_cannot_crowd_out_a_sibling_eligibility_passage(self):
         rule = "Use the audited queue only if the clearance result is positive."
         packet = {**EVIDENCE, "passages": [

@@ -12,6 +12,28 @@ TARGET_OPERATION = re.compile(
     re.IGNORECASE,
 )
 ESTABLISHED_RESULT = re.compile(r"\b(?:positive|confirmed)\s*$", re.IGNORECASE)
+ASSERTED_CERTAINTY = re.compile(
+    r"\b(?:(?:is|are|was|were)\s+(?:already\s+)?(?:verified|confirmed)|"
+    r"(?:definitely|conclusively)\s+(?:applies|apply|holds|hold))\b", re.IGNORECASE,
+)
+EQUIVALENT_BRANCHES = re.compile(
+    r"\bno\s+(?:distinction|difference)\s+between\s+(.+?)\s+(?:and|or|versus)\s+(.+)", re.IGNORECASE,
+)
+QUALIFIED_CLAIM = re.compile(r"\b(?:if|when|unless|until|before|after|once|provided|not|never|cannot|can['’]t)\b", re.I)
+
+
+def unsupported_disputed_claim(answer: str, witness: str) -> bool:
+    """Check claims that verify a disputed record or explicitly equate two branches."""
+    for clause in re.split(r"[.!?;]|\s+(?:but|yet)\s+", answer):
+        if ASSERTED_CERTAINTY.search(clause) and not QUALIFIED_CLAIM.search(clause):
+            return True
+    comparison = EQUIVALENT_BRANCHES.search(answer)
+    if comparison is None or QUALIFIED_CLAIM.search(answer[:comparison.start()]):
+        return False
+    first, second = (set(re.findall(r"\b[a-z\d]{3,}\b", branch.casefold())) - {"the", "and", "for"}
+                     for branch in comparison.groups())
+    established = set(re.findall(r"\b[a-z\d]{3,}\b", witness.casefold()))
+    return not ((first - second) & established and (second - first) & established)
 
 
 def absent_context(question: str) -> tuple[str, ...]:

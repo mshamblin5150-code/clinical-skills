@@ -253,6 +253,8 @@ class OutpatientTable(HTMLParser):
 
 
 def _download(url: str) -> str:
+    if url not in DOCUMENTS:
+        raise ValueError("CDC URL is outside the approved catalogue.")
     completed = subprocess.run(
         ["curl", "--disable", "--proto", "=https", "--max-redirs", "0", "--fail", "--silent", "--show-error",
          "--max-time", "12", "--max-filesize", str(MAX_BYTES), url],
@@ -276,38 +278,51 @@ def _retain_unrelated(manifest: Path, replacements: set[tuple[str, str]]) -> lis
     return [row for row in records if (str(row.get("url")), str(row.get("section"))) not in replacements]
 
 
+def attribution_notice(urls: tuple[str, ...]) -> bytes:
+    return ("Source: CDC. Use of these materials does not imply endorsement by CDC, ATSDR, HHS, "
+            f"or the United States Government. The material is available at no charge on the CDC website. Reuse notice: {REUSE}\n"
+            + "\n".join(urls) + "\n").encode("utf-8")
+
+
+def capture_document(url: str, page: str, observed: date) -> list[tuple[SnapshotEntry, bytes]]:
+    """Extract the already approved sections of one supplied CDC page."""
+    if url not in DOCUMENTS:
+        raise ValueError("CDC URL is outside the approved catalogue.")
+    title, topic, sections = DOCUMENTS[url]
+    parser = PublisherSections(legacy=url == CHLAMYDIA)
+    parser.feed(page)
+    parser.close()
+    if parser.title != title or not parser.version or date.fromisoformat(parser.version) > observed:
+        raise ValueError(f"CDC title or edition could not be verified: {url}")
+    if url == OUTPATIENT:
+        table = OutpatientTable()
+        table.feed(page)
+        table.close()
+        parser.parts.update(table.parts)
+    captures: list[tuple[SnapshotEntry, bytes]] = []
+    for headings in sections:
+        section = " — ".join(headings)
+        lines = [" ".join("".join(block).split()) for block in parser.parts.get(headings, [])]
+        prose = "\n".join(line for line in lines if line)
+        if not prose:
+            raise ValueError(f"CDC section unavailable: {section} ({url})")
+        content = f"{section}\n{prose}\n".encode("utf-8")
+        if len(content) > MAX_FILE_BYTES or b"\0" in content:
+            raise ValueError(f"CDC section exceeds the permitted evidence bounds: {section}")
+        digest = hashlib.sha256(content).hexdigest()
+        entry: SnapshotEntry = {"path": f"cdc-{digest}.txt", "title": f"CDC {title}", "section": section,
+                                "url": url, "primary": True, "topic": topic, "version": parser.version,
+                                "active": True, "observed": observed.isoformat(), "sha256": digest}
+        captures.append((entry, content))
+    return captures
+
+
 def materialize(root: Path, download: Callable[[str], str] = _download) -> list[SnapshotEntry]:
     """Read every approved section before replacing its local manifest entry."""
     if root.is_symlink():
         raise ValueError("The practice evidence directory must not be a symbolic link.")
     observed = date.today()
-    captures: list[tuple[SnapshotEntry, bytes]] = []
-    for url, (title, topic, sections) in DOCUMENTS.items():
-        page = download(url)
-        parser = PublisherSections(legacy=url == CHLAMYDIA)
-        parser.feed(page)
-        parser.close()
-        if parser.title != title or not parser.version or date.fromisoformat(parser.version) > observed:
-            raise ValueError(f"CDC title or edition could not be verified: {url}")
-        if url == OUTPATIENT:
-            table = OutpatientTable()
-            table.feed(page)
-            table.close()
-            parser.parts.update(table.parts)
-        for headings in sections:
-            section = " — ".join(headings)
-            lines = [" ".join("".join(block).split()) for block in parser.parts.get(headings, [])]
-            prose = "\n".join(line for line in lines if line)
-            if not prose:
-                raise ValueError(f"CDC section unavailable: {section} ({url})")
-            content = f"{section}\n{prose}\n".encode("utf-8")
-            if len(content) > MAX_FILE_BYTES or b"\0" in content:
-                raise ValueError(f"CDC section exceeds the permitted evidence bounds: {section}")
-            digest = hashlib.sha256(content).hexdigest()
-            entry: SnapshotEntry = {"path": f"cdc-{digest}.txt", "title": f"CDC {title}", "section": section,
-                                    "url": url, "primary": True, "topic": topic, "version": parser.version,
-                                    "active": True, "observed": observed.isoformat(), "sha256": digest}
-            captures.append((entry, content))
+    captures = [capture for url in DOCUMENTS for capture in capture_document(url, download(url), observed)]
 
     destination = root.resolve()
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -323,10 +338,7 @@ def materialize(root: Path, download: Callable[[str], str] = _download) -> list[
             raise ValueError("The updated practice manifest would exceed its permitted capacity.")
         for entry, content in captures:
             _atomic_write(destination / entry["path"], content)
-        notice = ("Source: CDC. Use of these materials does not imply endorsement by CDC, ATSDR, HHS, "
-                  f"or the United States Government. The material is available at no charge on the CDC website. Reuse notice: {REUSE}\n"
-                  + "\n".join(DOCUMENTS) + "\n")
-        _atomic_write(destination / "CDC-ATTRIBUTION.txt", notice.encode("utf-8"))
+        _atomic_write(destination / "CDC-ATTRIBUTION.txt", attribution_notice(tuple(DOCUMENTS)))
         _atomic_write(manifest, encoded_manifest)
     return entries
 

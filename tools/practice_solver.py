@@ -22,7 +22,7 @@ from practice_age_rows import (
     wholly_covered, without_age_estimate,
 )
 from practice_numbers import ELAPSED_MINIMUM, comparisons, elapsed_below_minimum, elapsed_rule_scope
-from practice_scope import absent_context, contradicts_context
+from practice_scope import absent_context, contradicts_context, unsupported_disputed_claim
 
 
 MODEL = "openai/gpt-oss-20b"
@@ -494,11 +494,15 @@ class AgeWitness:
     policy: str
 
 
+DISPUTED_CASE_FACT = re.compile(
+    r"\b(?:unverified|not\s+(?:yet\s+)?verified|does\s+not\s+(?:confirm|establish|verify|determine)\s+whether|"
+    r"(?:records?|notes?|reports?|entries|accounts?)\s+(?:disagree|conflict)\s+(?:on|about|over)\s+whether)\b", re.I,
+)
 ELIGIBILITY_GAP = re.compile(
     r"\b(?:missing|pending|unconfirmed|unavailable|not\s+(?:yet\s+)?(?:available|documented|provided|known)|"
     r"(?:result|finding|outcome|assessment)\s+(?:is\s+)?unknown|"
     r"(?:hasn['’]t|has\s+not|haven['’]t|have\s+not)\s+(?:yet\s+)?(?:come\s+back|returned|arrived|been\s+reported)|"
-    r"cannot\s+(?:confirm|establish|verify))\b", re.I,
+    rf"cannot\s+(?:confirm|establish|verify))\b|{DISPUTED_CASE_FACT.pattern}", re.I,
 )
 
 
@@ -971,6 +975,22 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     if selected == "X":
         return abstain(passage)
     option_id, answer = options[selected]
+    if gap is not None and DISPUTED_CASE_FACT.search(gap):
+        if unsupported_disputed_claim(answer, quote):
+            stages.append({"stage": "disputed_fact_release", "status": "unsupported_scope"})
+            return Decision("insufficient_evidence", None,
+                            "The cited rule does not establish a single decision for the unresolved case.", (), ())
+        invariant = ask("disputed_fact_release", (
+            "Check the exact proposed answer under each of the conflicting case descriptions or each possible value "
+            "of the unverified fact. Use Y only if the cited rule directly gives that same answer in every version "
+            "without assuming a value or changing the clinical decision. A rule for one version does not cover "
+            "the other, and silence about an alternative does not make both equivalent. Use N if the cited text "
+            "does not establish the proposed answer for even one version."),
+            "YN", Question=packet.question, **{"Disputed scenario fact": gap, "Proposed answer": answer,
+                                               "Cited rule": quote})
+        if invariant != "Y":
+            return Decision("insufficient_evidence", None,
+                            "The cited rule does not establish a single decision for the unresolved case.", (), ())
     if PRIOR_ACTION.search(answer) and UNKNOWN_PRIOR_ACTION.search(quote) and not PRIOR_ACTION.search(quote):
         stages.append({"stage": "option_precision", "status": "prior_action_unestablished", "citations": [passage.id],
                        "quote_sha256": [witness_digest]})
@@ -1209,10 +1229,16 @@ def solve(item: dict, evidence: dict, *, use_microtasks: bool = True, clarify_mi
     source_versions: dict[str, str] = {}
     passage_count = 0
     identifier = item.get("id") if isinstance(item, dict) else None
+    question = item.get("question") if isinstance(item, dict) else None
     if type(identifier) not in (str, int):
         identifier = None
 
     def result(status: str, answer: str | None, reason: str, citations: tuple[str, ...] = ()) -> dict:
+        if status in {
+            "insufficient_evidence", "access_failure", "locator_only", "no_match",
+            "verifier_disagreement", "distractor_conflict", "permutation_disagreement",
+        } and isinstance(question, str) and (gap := eligibility_gap(question)) and DISPUTED_CASE_FACT.search(gap):
+            reason = f"{gap}\n{reason}"
         return {"id": identifier, "status": status, "answer": answer, "reason": reason, "citations": list(citations),
                 "metrics": {"model": MODEL, "passage_count": passage_count, "stages": stages,
                             "source_versions": source_versions, "elapsed_ms": round((monotonic() - start) * 1_000)}}

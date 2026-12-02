@@ -3321,6 +3321,9 @@ ledger from the terminal under the same batch contract.
 `tools/practice_evidence_snapshot.py --refresh-public` refreshes selected USPSTF passages in a
 local cache. `tools/practice_cdc_sources.py` installs selected CDC passages in the private default
 practice source directory. Both use the practice passage manifest owned by `practice_evidence_snapshot`.
+`tools/practice_publisher_lookup.py` captures one explicitly approved CDC or USPSTF document on a default
+evidence miss, up to three distinct publisher requests per batch. The transport receives only a fixed URL,
+and the private lookup cache retains edition, observation date, approved sections, and digests for offline replay.
 The extracted guideline corpus has a separate manifest owned by `guidelines_manifest`. The
 [practice evidence guide](reference/blind-practice-sources.md) records publisher access and source setup.
 
