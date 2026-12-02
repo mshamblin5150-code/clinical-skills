@@ -36,6 +36,7 @@ Agent-agnostic skills for a nurse practitioner student's written work — clinic
 | --- | --- |
 | `aar` | Runs the mandatory submission-keyed after-action review for the scoped clinical and coursework skills, then lands every observed correction in a durable destination. |
 | `exit-exam` | Reviews completed Archer Review FNP tests question by question, checks clinical claims against current evidence, and saves private study notes. |
+| `blind-practice` | Answers an unkeyed practice batch with local GPT-OSS and saves item-level evidence and unresolved questions. |
 
 Invoke a skill by name, such as `/clinical-note`, and give the agent the material it asks for. A synthetic example:
 

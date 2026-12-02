@@ -5,6 +5,8 @@ description: Review completed Archer Review FNP practice or exit exams question 
 
 # Exit exam review
 
+For an original unkeyed study set, use [blind practice](../blind-practice/SKILL.md) to answer the whole batch with independent evidence checks.
+
 If the attempt is active, stop and ask the learner to return after completion. Keep stems, screenshots, exports and choice lists on the provider site.
 
 For local evidence reads, start from the absolute “Base directory for this skill” supplied by the runtime. Remove the final `/skills/exit-exam` to get the repository root. Open `<repository root>/reference/thresholds/coverage.md` with its absolute path, then open the artifact named in the matching row under the same directory. When a lookup or permitted read fails, report the unavailable evidence. Give a citation or DOI only when you observed it in a successful read.
