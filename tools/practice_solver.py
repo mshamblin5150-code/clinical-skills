@@ -197,28 +197,36 @@ def source_spans(passages: dict[str, Passage]) -> dict[str, tuple[str, str]]:
 
 def named_subject(question: str, passages: dict[str, Passage]) -> dict[str, Passage]:
     """Use an unambiguous title phrase as evidence of the named subject."""
-    if re.search(r"\b(?:compar\w*|contrast\w*|versus|vs|respectively|differentiate)\b", question, re.IGNORECASE):
+    if re.search(
+        r"\b(?:compar\w*|contrast\w*|versus|vs|respectively|differentiate|"
+        r"both\s+(?:published\s+)?(?:schedules|sources|issuers|authorities|guidelines))\b",
+        question, re.IGNORECASE,
+    ):
         return passages
     words = re.findall(r"[a-z0-9]+", question.casefold())
     phrases = {tuple(words[i:i + size]) for size in range(2, 6) for i in range(len(words) - size + 1)}
+    titles = {p.id: re.findall(r"[a-z0-9]+", p.title.casefold()) for p in passages.values() if p.primary}
     candidates = {}
-    for passage in passages.values():
-        title = re.findall(r"[a-z0-9]+", passage.title.casefold())[:5]
-        if not passage.primary or not title or len(title[0]) < 4 or title[0] in {
+    for identifier, tokens in titles.items():
+        title = tokens[:5]
+        if not title or len(title[0]) < 4 or title[0] in {
             "clinical", "guideline", "guidance", "statement", "recommendation", "recommendations",
         }:
             continue
         for size in range(len(title), 1, -1):
             signature = tuple(title[:size])
             if signature[-1] not in {"and", "at", "for", "from", "in", "of", "on", "or", "to", "the", "with"} and signature in phrases:
-                candidates[passage.id] = signature
+                candidates[identifier] = signature
                 break
     if not candidates:
         return passages
     subject = max(candidates.values(), key=len)
     if any(subject[:len(term)] != term for term in candidates.values()):
         return passages
-    return {key: passage for key, passage in passages.items() if not passage.primary or key in candidates}
+    matching = {key for key, tokens in titles.items() if any(
+        tuple(tokens[i:i + len(subject)]) == subject for i in range(len(tokens) - len(subject) + 1)
+    )}
+    return {key: passage for key, passage in passages.items() if not passage.primary or key in candidates or key in matching}
 
 
 def parse_packet(item: dict, evidence: dict) -> Packet:

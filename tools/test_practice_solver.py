@@ -69,6 +69,42 @@ def model_server(replies, model="openai/gpt-oss-20b"):
 
 
 class PracticeSolverTests(unittest.TestCase):
+    def test_issuer_prefixed_title_survives_subject_narrowing_for_a_named_issuer(self):
+        annual = "When an amber marker fixture is active, the Association recommends an annual inspection."
+        biennial = "When an amber marker fixture is active, the Board recommends a biennial inspection."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "association", "text": annual,
+             "title": "Amber Marker Inspections: Association Schedule", "url": "https://association.example/amber"},
+            {**PRIMARY_PASSAGE, "id": "board", "text": biennial,
+             "title": "Board Amber Marker: Inspection Schedule", "url": "https://board.example/amber"},
+            {**PRIMARY_PASSAGE, "id": "unrelated", "title": "Green Fixtures: Inspection Schedule"},
+        ]}
+        item = {**ITEM, "question": "An amber marker fixture is active. Which interval is recommended specifically by the Board?",
+                "choices": ["Annual inspection", "Biennial inspection"]}
+        with model_server(["B", "A", "Y", "B", "A", "N", "Y"]) as requests:
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("answered", "Biennial inspection", ["board"]))
+        payload = requests[0][1]["messages"][1]["content"]
+        self.assertIn("Board Amber Marker: Inspection Schedule", payload)
+        self.assertNotIn(RULE, payload)
+
+    def test_explicit_joint_authority_schedule_preserves_proven_conflict(self):
+        first = "For active amber marker fixtures, the association recommends annual inspection."
+        second = "For active amber marker fixtures, the board recommends biennial inspection."
+        packet = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "id": "association", "text": first,
+             "title": "Amber Marker Inspections", "url": "https://association.example/amber"},
+            {**PRIMARY_PASSAGE, "id": "board", "text": second,
+             "title": "Board Amber Marker: Inspection Schedule", "url": "https://board.example/amber"},
+        ]}
+        item = {**ITEM, "question": "An amber marker is active. Which inspection interval is consistent with both published schedules?"}
+        with model_server(["X", "C", "A", "A", "Y"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["citations"]), ("conflicting_guidance", ["association", "board"]))
+        self.assertIn(first, result["reason"])
+        self.assertIn(second, result["reason"])
+
     def test_word_boundaries_and_short_subtype_stop_a_wrong_subject_in_both_formats(self):
         marker_c = "When an amber C permit remains active, send it to the violet tray."
         packet = {**EVIDENCE, "passages": [
