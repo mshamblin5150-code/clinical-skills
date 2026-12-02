@@ -69,6 +69,15 @@ def model_server(replies, model="openai/gpt-oss-20b"):
 
 
 class PracticeSolverTests(unittest.TestCase):
+    def test_explicit_absence_vetoes_wrong_context_in_both_formats(self):
+        rule = "For fixtures with a leak, skip testing and use the violet tray."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        for choices in ([], ["Skip testing", "Test routinely"]):
+            item = {**ITEM, "question": "The fixture has no leak. For routine operation, should it be tested?", "choices": choices}
+            with self.subTest(choices=choices), model_server([]) as requests:
+                result = solve_current(item, packet)
+            self.assertEqual((result["status"], result["answer"], result["citations"]), ("insufficient_evidence", None, []))
+            self.assertEqual(requests, [])
     def test_an_outside_age_rule_cannot_prove_a_negative_answer_in_either_format(self):
         row = "Summary | Children aged 8 to 18 years: Use the violet marker. Grade: B"
         packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": row}]}

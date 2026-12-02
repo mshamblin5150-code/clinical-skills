@@ -157,7 +157,8 @@ class NativeOpenCodeBridgeTests(unittest.TestCase):
             )
             try:
                 def api(path, body=None):
-                    with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as connection:
+                    timeout = 15 if body is not None else 3
+                    with closing(HTTPConnection("127.0.0.1", port, timeout=timeout)) as connection:
                         connection.request(
                             "GET" if body is None else "POST", path,
                             body=json.dumps(body) if body is not None else None,

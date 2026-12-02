@@ -94,6 +94,7 @@ NO_LIMITS = {
     "post_html": "an HTML construction helper rather than a content-completeness grader",
     "practice_age_rows": "age range and table-row parsing used by practice_evidence and practice_solver, with no independent evidence verdict",
     "practice_numbers": "local arithmetic on recognized scenario and rule quantities, with no independent clinical applicability verdict",
+    "practice_scope": "exact condition predicates used by the practice evidence and solver modules, which own the scope of the conclusion",
     "practice_solver": "the one-packet local inference engine and diagnostic command; the accepted batch and evidence boundaries belong to blind_practice.DECLARED_LIMITS and practice_evidence.DECLARED_LIMITS",
     "practice_strength": "a narrow strength comparison applied by the practice ledger, which owns acceptance and its limits",
     "procedure_codes_lookup": "an exact local database lookup rather than a coding-rules or documentation grader",

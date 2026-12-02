@@ -22,6 +22,7 @@ from practice_age_rows import (
     wholly_covered, without_age_estimate,
 )
 from practice_numbers import ELAPSED_MINIMUM, comparisons, elapsed_below_minimum, elapsed_rule_scope
+from practice_scope import absent_context, contradicts_context
 
 
 MODEL = "openai/gpt-oss-20b"
@@ -249,7 +250,9 @@ def parse_packet(item: dict, evidence: dict) -> Packet:
 
     status = evidence.get("status")
     if isinstance(status, str) and status in PACKET_STATUSES:
-        raise Unresolved(status, PACKET_STATUSES[status])
+        reason = ("No applicable primary passage from the requested issuing body was available."
+                  if "requested_issuer_evidence_unavailable" in evidence.get("issues", ()) else PACKET_STATUSES[status])
+        raise Unresolved(status, reason)
     if status != "primary_evidence":
         raise ValueError("The evidence packet has an unknown status.")
     raw_passages = evidence.get("passages")
@@ -283,6 +286,10 @@ def parse_packet(item: dict, evidence: dict) -> Packet:
     spans = source_spans(passages)
     if not subject_scoped and not any(passages[identifier].primary for identifier, _ in spans.values()):
         raise Unresolved("locator_only", PACKET_STATUSES["locator_only"])
+    absences = absent_context(question)
+    if absences:
+        spans = {identifier: (source, quote) for identifier, (source, quote) in spans.items()
+                 if not contradicts_context(absences, passages[source].title, passages[source].section, quote)}
     age = question_age(question)
     if age is not None and age.lower == age.upper:
         spans = {identifier: (source, quote) for identifier, (source, quote) in spans.items()

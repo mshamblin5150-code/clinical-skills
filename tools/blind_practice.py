@@ -195,7 +195,7 @@ def runtime_identity():
     identity = {"model": MODEL, "files": {
         name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
         for name in ("blind_practice.py", "practice_evidence.py", "practice_solver.py", "practice_numbers.py",
-                     "practice_age_rows.py", "practice_strength.py")
+                     "practice_age_rows.py", "practice_strength.py", "practice_scope.py")
     }}
     port = int(os.environ.get("PRACTICE_SOLVER_PORT", "1234"))
     try:

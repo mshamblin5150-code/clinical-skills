@@ -22,6 +22,14 @@ CDC = "https://www.cdc.gov"
 TETANUS = CDC + "/tetanus/hcp/clinical-guidance/index.html"
 STREP = CDC + "/group-a-strep/hcp/clinical-guidance/strep-throat.html"
 HEPB = CDC + "/hepatitis-b/hcp/vaccine-administration/index.html"
+TB = CDC + "/tb-healthcare-settings/hcp/screening-testing/baseline-testing.html"
+ADULT = CDC + "/vaccines/hcp/imz-schedules/adult-notes.html"
+SHINGLES = CDC + "/shingles/hcp/vaccine-considerations/index.html"
+HCV = CDC + "/hepatitis-c/hcp/diagnosis-testing/index.html"
+STROKE = CDC + "/stroke/signs-symptoms/index.html"
+LYME = CDC + "/lyme/hcp/diagnosis-testing/index.html"
+COVID = CDC + "/covid/hcp/clinical-care/outpatient-treatment.html"
+FLU = CDC + "/flu/hcp/antivirals/summary-clinicians.html"
 REUSE = CDC + "/other/agencymaterials.html"
 DECLARED_LIMITS = (
     "Only the listed CDC publisher pages and heading paths are captured.",
@@ -32,6 +40,11 @@ VACCINATION = "Tetanus vaccination status evaluation"
 INDICATIONS = ("TIG assessment", "TIG prophylaxis indications")
 TESTING = ("Diagnosis", "Testing and diagnosis")
 DIFFERENTIAL = ("Diagnosis", "Differential diagnosis")
+TDAP_HEADING = "Tetanus, diphtheria, and pertussis (Tdap) vaccination"
+SHINGLES_ROUTINE = "Routine recommendations"
+HCV_TESTS = "Recommended tests"
+HCV_ANTIBODY = (HCV_TESTS, "HCV antibody tests")
+HCV_RNA = (HCV_TESTS, "NAT testing for HCV RNA detection")
 DOCUMENTS = {
     TETANUS: ("Clinical Guidance for Wound Management to Prevent Tetanus", "tetanus wound booster TIG", (
         ("Wound assessment and care", "Assessment"),
@@ -51,6 +64,52 @@ DOCUMENTS = {
     )),
     HEPB: ("Hepatitis B Vaccine Administration", "ACIP hepatitis B HepB vaccine eligibility", (
         ("Who should be vaccinated",),
+    )),
+    TB: ("Baseline Tuberculosis Screening and Testing for Health Care Personnel",
+         "occupational TB tuberculosis healthcare personnel baseline screening BCG IGRA", (
+             ("TB Screening and Testing for Health Care Personnel",),
+             ("Health Care Personnel Baseline Individual TB Risk Assessment",),
+             ("Baseline TB Blood Test for Health Care Personnel",),
+             ("Screening Health Care Personnel with a Prior Positive TB Test Result",),
+         )),
+    ADULT: ("Adult Immunization Schedule Notes", "adult immunization Tdap tetanus booster pertussis varicella pregnancy", (
+        ("Notes", TDAP_HEADING, "Routine vaccination"),
+        ("Notes", TDAP_HEADING, "Special situations"),
+        ("Notes", "Varicella vaccination", "Special situations"),
+    )),
+    SHINGLES: ("Shingles Vaccine Recommendations", "shingles herpes zoster Shingrix recombinant zoster vaccine RZV", (
+        (SHINGLES_ROUTINE, "People 50 years old and older"),
+        (SHINGLES_ROUTINE, "If more than 6 months elapsed since first dose"),
+        (SHINGLES_ROUTINE, "Immunocompromised adults 19 years and older"),
+    )),
+    HCV: ("Clinical Screening and Diagnosis for Hepatitis C", "hepatitis C HCV screening antibody RNA diagnosis NAT", (
+        ("Who to test and screen", "Universal screening"),
+        ("Who to test and screen", "Routine periodic testing"),
+        (HCV_TESTS,),
+        (*HCV_ANTIBODY, "Nonreactive/negative HCV antibody results"),
+        (*HCV_ANTIBODY, "Reactive/positive HCV antibody results"),
+        (*HCV_RNA, "Negative HCV RNA results"),
+        (*HCV_RNA, "Positive HCV RNA results"),
+    )),
+    STROKE: ("Signs and Symptoms of Stroke", "stroke symptoms TIA transient ischemic attack emergency recognition", (
+        ("Signs and symptoms", "What are the signs of stroke in men and women?"),
+        ("When to seek emergency help", "B.E. F.A.S.T to identify stroke"),
+        ("When to seek emergency help", 'What should I do to treat a transient ischemic attack ("mini-stroke")?'),
+    )),
+    LYME: ("Clinical Testing and Diagnosis for Lyme Disease", "Lyme disease antibody diagnosis two-step serology", (
+        ("Considerations",),
+        ("Recommended tests",),
+    )),
+    COVID: ("COVID-19 Treatment Clinical Care for Outpatients", "COVID-19 outpatient antiviral treatment timing", (
+        ("Who qualifies for treatment",),
+        ("Who qualifies for treatment", "Risk Factor"),
+        ("Treatment options for COVID-19", "Oral ritonavir-boosted nirmatrelvir (Paxlovid)"),
+        ("Treatment options for COVID-19", "Intravenous remdesivir (Veklury)"),
+    )),
+    FLU: ("Influenza Antiviral Medications: Summary for Clinicians", "influenza antiviral influenza oseltamivir treatment", (
+        ("Priority Groups for Antiviral Treatment of Influenza",),
+        ("Priority Groups for Antiviral Treatment of Influenza", "Antiviral Drug Options"),
+        ("Treatment Considerations for Patients Hospitalized with Suspected or Confirmed Influenza",),
     )),
 }
 
@@ -77,11 +136,13 @@ class PublisherSections(HTMLParser):
             self.version = (fields.get("datetime") or "")[:10]
         if tag == "div" and (self.content_depth or fields.get("id") == "content"):
             self.content_depth += 1
-        prose = tag in {"p", "li"} or tag == "div" and "cdc-callout__content" in classes
+        prose = tag in {"p", "li"} or tag == "div" and ("cdc-callout__content" in classes or "callout-desc" in classes)
         level = int(tag[1]) if tag in {"h2", "h3", "h4"} else 0
+        if "cdc-callout__heading" in classes or tag == "h2" and "accordion-header" in classes:
+            level = 4
         if tag == "h1" or self.content_depth and (level or prose):
             text: list[str] = []
-            self.blocks.append((tag, text, 4 if "cdc-callout__heading" in classes else level))
+            self.blocks.append((tag, text, level))
             if prose:
                 self.parts.setdefault(tuple(self.headings.values()), []).append(text)
 
@@ -97,7 +158,7 @@ class PublisherSections(HTMLParser):
         if not self.blocks or self.blocks[-1][0] != tag:
             return
         _, fragments, level = self.blocks.pop()
-        heading = " ".join("".join(fragments).split())
+        heading = " ".join("".join(fragments).replace("\u200e", "").split())
         if tag == "h1":
             self.title = heading
         elif level:

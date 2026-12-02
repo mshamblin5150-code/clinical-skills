@@ -196,6 +196,80 @@ class PracticeEvidenceTests(unittest.TestCase):
         self.assertEqual(open_scope["passages"][0]["text"], text)
         self.assertEqual(authoritative["passages"][0]["text"], text)
 
+    def test_named_authority_applies_without_topic_and_respects_historical_mentions(self):
+        reference = self.root / "reference"
+        reference.mkdir()
+        names = [("standards", "Standards Board"), ("operations", "Operations Office")]
+        (reference / "blind-practice-locators.json").write_text(json.dumps([
+            {"id": host, "title": name, "section": "Example", "url": f"https://{host}.example.org/other",
+             "terms": ["unrelated fixture topic"], "authorities": [name], "access": "Read the publisher's guide."}
+            for host, name in names
+        ]))
+        sources = [
+            ("standards", "Standards Board calibration instructions", "https://standards.example.org/calibration"),
+            ("operations", "Operations Office calibration instructions", "https://operations.example.org/calibration"),
+            ("spoof", "Operations Office calibration instructions", "https://operations.example.org.other.test/calibration"),
+        ]
+        for slug, title, url in sources:
+            (self.corpus / f"{slug}.txt").write_text(f"{title}: use the violet calibration tray.")
+        self.write_manifest(*(record(f"{slug}.txt", title=title, url=url) for slug, title, url in sources))
+        with patch("practice_evidence.REPO_ROOT", self.root):
+            asked = retrieve("Previously followed Standards Board guidance. According to the Operations Office, which calibration tray applies?", self.corpus)
+            switched = retrieve("The tray was previously selected according to the Standards Board, but which Operations Office calibration tray applies now?", self.corpus)
+            compared = retrieve("Compare calibration guidance from the Standards Board and the Operations Office.", self.corpus)
+            history = retrieve("Previously followed Standards Board guidance. Which calibration tray applies?", self.corpus)
+            (self.corpus / "operations.txt").unlink()
+            unavailable = retrieve("What does the Operations Office recommend for the calibration tray?", self.corpus)
+        self.assertEqual([p["url"] for p in asked["passages"]], [sources[1][2]])
+        self.assertEqual([p["url"] for p in switched["passages"]], [sources[1][2]])
+        self.assertEqual({p["url"] for p in compared["passages"]}, {source[2] for source in sources[:2]})
+        self.assertEqual(len(history["passages"]), 3)
+        self.assertFalse(any(p["primary"] for p in unavailable["passages"]))
+        self.assertIn("requested_issuer_evidence_unavailable", unavailable["issues"])
+
+    def test_named_leading_and_formal_issuer_requests_do_not_admit_other_hosts(self):
+        (self.corpus / "local.txt").write_text("Synthetic calibration uses the violet tray.")
+        self.write_manifest(record("local.txt", url="https://www.fda.gov/calibration"))
+        for question in ("Which ACC calibration tray applies?", "What calibration tray does NICE name?",
+                         "What does the FDA recommend for calibration?"):
+            with self.subTest(question=question):
+                packet = retrieve(question, self.corpus)
+                self.assertEqual(bool(packet["passages"]), " FDA " in question)
+
+    def test_paraphrased_issuer_and_historical_mentions_work_without_the_locator_registry(self):
+        cdc = "https://www.cdc.gov/fixture"
+        nice = "https://www.nice.org.uk/fixture"
+        task_force = "https://www.uspreventiveservicestaskforce.org/fixture"
+        sources = {"cdc": cdc, "nice": nice, "uspstf": task_force}
+        for label in sources:
+            (self.corpus / f"{label}.txt").write_text(f"Synthetic {label} calibration uses the violet tray.")
+        self.write_manifest(*(record(f"{label}.txt", url=url) for label, url in sources.items()))
+        with patch("practice_evidence.REPO_ROOT", self.root):
+            for question, expected in (
+                ("What calibration action is supported by CDC guidance?", {cdc}),
+                ("What calibration action is appropriate based on NICE guidance?", {nice}),
+                ("Which calibration tray applies under the U.S. Preventive Services Task Force guidance?", {task_force}),
+                ("The previous calibration policy was based on CDC guidance. Which calibration action is appropriate?", set(sources.values())),
+                ("The calibration policy previously followed CDC guidance, but what is appropriate based on NICE guidance?", {nice}),
+                ("Compare calibration guidance from CDC and NICE.", {cdc, nice}),
+            ):
+                with self.subTest(question=question):
+                    self.assertEqual({p["url"] for p in retrieve(question, self.corpus)["passages"]}, expected)
+
+    def test_explicitly_absent_scope_excludes_special_context_but_preserves_its_other_cases(self):
+        texts = {
+            "leak": "For equipment with a leak, use the violet calibration tray.",
+            "routine": "For routine equipment calibration without a leak, use the orange calibration tray.",
+        }
+        for slug, text in texts.items():
+            (self.corpus / f"{slug}.txt").write_text(text)
+        self.write_manifest(record("leak.txt", title="Guidance for Leak Management", topic="calibration tray"),
+                            record("routine.txt", title="Routine Calibration", topic="calibration tray"))
+        dry = retrieve("There is no leak. Which calibration tray applies?", self.corpus)
+        leak = retrieve("Equipment has a leak. Which calibration tray applies?", self.corpus)
+        self.assertEqual([p["text"] for p in dry["passages"]], [texts["routine"]])
+        self.assertIn(texts["leak"], [p["text"] for p in leak["passages"]])
+
     def test_hepatitis_b_screening_and_vaccination_keep_their_own_authorities(self) -> None:
         private = self.root / "output" / "practice-sources"
         private.mkdir(parents=True)
