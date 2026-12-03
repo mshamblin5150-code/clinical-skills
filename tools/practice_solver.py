@@ -632,7 +632,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     missing_result = r"(?:has|have|contains?) no\s+(?P<assessment>(?:\w+\s+){1,5})(?:results?|readings?|measurements?)"
     omission_cue = re.compile(
         r"\b(?:omit(?:s|ted)?|unknown|unspecified|undisclosed|unreported|unavailable|"
-        rf"{missing_result}|not\s+(?:describe|provided|stated|specified|recorded|reported|"
+        rf"{missing_result}|not\s+(?:describe|provided|stated|specified|recorded|reported|documented|"
         r"disclosed|documented|known|available))\b", re.I,
     )
     sentences = re.split(r"(?<=[.!?])\s+|\n+", packet.question)
@@ -697,7 +697,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                     return fallback
                 witness = snippets[label]
             span_id, condition = witness
-            if not MISSING_RULE.search(condition):
+            if not MISSING_RULE.search(condition) and not (quantitative_only and NUMERIC_BOUND.search(condition)):
                 return fallback
             if len(possible_omissions) > 1:
                 labels = dict(zip(OPTION_LETTERS, possible_omissions))
@@ -755,7 +755,9 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                     if stated and ask("quantitative_known_conflict", (
                         "Select the stated fact that directly contradicts a condition of the source rule even "
                         "if the omitted quantity meets its threshold. Do not use an unknown fact as a contradiction. "
-                        "An age inside the stated range or an allowed alternative does not contradict the rule. "
+                        "A statement that no further measurements are available is not a measured value outside "
+                        "the threshold. When several tests are alternatives, lack of a different test does not exclude "
+                        "the test being evaluated. An age inside the range does not contradict the rule. "
                         "Select X if no listed fact contradicts the rule."),
                         "".join(stated) + "X", **{"Stated case facts": stated, "Source rule": condition, **context}) != "X":
                         return fallback
@@ -935,7 +937,8 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             witness_task = (
                 "Select the quoted rule defining the requested measurement criterion for the case population, test "
                 "and setting. Select it whether the observed result meets it or falls short. Use X when no rule "
-                "defines this criterion for this case. Other populations and other tests cannot establish it."
+                "defines this criterion for this case. Select the population row giving the actual measurement "
+                "cutoff. A table caption, an age range or a description of test procedure alone cannot establish it."
             )
         witness = ask("witness_selector", witness_task,
             "".join(snippets) + "X", Question=packet.question,
@@ -1013,6 +1016,10 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     selected = ask("solver", ("Answer using this exact evidence. Use X if it does not establish an offered option "
         "for the stated facts."), "".join(options) + "X", **reader_context, Question=packet.question, Options=visible_options)
     if selected == "X":
+        if quantitative_omissions and NUMERIC_BOUND.search(quote):
+            missing = prove_missing(passage, (span_id, quote), quantitative_only=True)
+            if missing.status == "missing_detail":
+                return missing
         return abstain(passage)
     option_id, answer = options[selected]
     if gap is not None and DISPUTED_CASE_FACT.search(gap):

@@ -642,6 +642,26 @@ class PracticeSolverTests(unittest.TestCase):
                          ("missing_detail", None, rule, ["protocol"]))
         self.assertIn("one or more values required together", requests[-1][1]["messages"][0]["content"])
 
+    def test_missing_measurement_uses_the_selected_numeric_row_after_reader_abstains(self):
+        omitted = "The log omits the volume change in mL."
+        item = {**ITEM, "question": f"The gauge increased by 14 percent. {omitted} Does it meet the criterion?"}
+        rule = "Bench units: gauge increases by ≥12 percent and by ≥200 mL."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        with model_server(["A", "A", "X", "Y", "A"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]), ("missing_detail", None, ["protocol"]))
+        self.assertIn(omitted, result["reason"])
+        self.assertIn(rule, result["reason"])
+
+    def test_irrelevant_missing_quantity_does_not_gain_a_numeric_citation(self):
+        omitted = "The log omits the volume of the shipping carton."
+        item = {**ITEM, "question": f"{omitted} Which calibration is required?"}
+        rule = "Bench units: gauge increases by ≥12 percent and by ≥200 mL."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
+        with model_server(["A", "A", "X", "N", "X"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]), ("insufficient_evidence", None, []))
+
     def test_explicit_omission_reports_the_actual_missing_detail_and_exact_rule(self):
         omitted = "The log omits the average daily output and number of production days."
         item = {**ITEM, "question": f"A line is running. {omitted} Which queue handles its output?"}
