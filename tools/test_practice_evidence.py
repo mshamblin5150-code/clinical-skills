@@ -111,6 +111,21 @@ class PracticeEvidenceTests(unittest.TestCase):
         self.assertEqual(passage["url"], "https://example.org/amber-lung/initial")
         self.assertIs(passage["primary"], True)
 
+    def test_clearance_query_keeps_the_complete_purpose_and_timing_sentence(self):
+        background = "Background instructions are maintained at the regional office. " * 10
+        rule = ("For occupied schools, use the amber specimen to document eradication of mildew "
+                "approximately four weeks after cleaning is completed.")
+        surveillance = "Inspect all cleaned buildings quarterly to detect recurrence."
+        (self.corpus / "mildew.txt").write_text(f"{background}{rule} {surveillance}", encoding="utf-8")
+        self.write_manifest(record("mildew.txt", title="Mildew guidance", topic="mildew cleaning"))
+
+        result = retrieve("An occupied school completes cleaning for mildew. What should be scheduled to document eradication?",
+                          self.corpus)
+
+        passage, = result["passages"]
+        self.assertIn(rule, passage["text"])
+        self.assertLessEqual(len(passage["text"]), MAX_PASSAGE_CHARS)
+
     def test_absent_index_leaves_catalog_and_coverage_locators(self) -> None:
         with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(self.root / "absent.sqlite")}):
             result = retrieve("Who should receive osteoporosis screening for fracture prevention?")

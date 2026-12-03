@@ -22,7 +22,7 @@ from practice_age_rows import (
     wholly_covered, without_age_estimate,
 )
 from practice_numbers import ELAPSED_MINIMUM, comparisons, elapsed_below_minimum, elapsed_rule_scope
-from practice_scope import absent_context, contradicts_context, unsupported_disputed_claim
+from practice_scope import CLEARANCE_CHECK, absent_context, contradicts_context, unsupported_disputed_claim
 
 
 MODEL = "openai/gpt-oss-20b"
@@ -955,6 +955,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             "in the question. If a necessary condition is absent or contradicted, or the rule is restricted to a different "
             "time or population, it does not apply. A fact the question omits is unknown. It does not establish the positive "
             "or negative version of a condition. Use X if none applies. Prefer an applicable exception over a general rule.")
+        witness_fields: dict[str, dict[str, str]] = {}
         if threshold_question:
             witness_task = (
                 "Select the quoted rule defining the requested measurement criterion for the case population, test "
@@ -962,10 +963,31 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                 "defines this criterion for this case. Select the population row giving the actual measurement "
                 "cutoff. A table caption, an age range or a description of test procedure alone cannot establish it."
             )
+        elif CLEARANCE_CHECK.search(packet.question):
+            document = passage.url.partition("#")[0]
+            siblings = [relevant_witnesses(packet, other.id) for other in primary.values()
+                        if other.id != passage.id and other.url.partition("#")[0] == document
+                        and other.version == passage.version]
+            snippets = dict(zip(OPTION_LETTERS, (
+                candidate for group in zip_longest(snippets.values(), *siblings)
+                for candidate in group if candidate is not None and CLEARANCE_CHECK.search(candidate[1])
+            )))
+            if not snippets:
+                return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
+            witness_task = (
+                "Which source sentence establishes the requested clearance check for the exact population in the "
+                "question? Confirming clearance and screening for reinfection are separate decisions. Use the section "
+                "headings for scope and choose X if no rule actually applies to this case."
+            )
+            witness_fields["Source headings"] = {
+                code: packet.passages[packet.spans[span][0]].section for code, (span, _) in snippets.items()
+            }
         witness = ask("witness_selector", witness_task,
             "".join(snippets) + "X", Question=packet.question,
-            **{"Source sentences": {code: text for code, (_, text) in snippets.items()}})
+            **{"Source sentences": {code: text for code, (_, text) in snippets.items()}, **witness_fields})
     if witness == "X":
+        if CLEARANCE_CHECK.search(packet.question):
+            return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
         tried = {normalized(quote) for _, quote in snippets.values()}
         document = passage.url.partition("#")[0]
         siblings = [relevant_witnesses(packet, other.id) for other in primary.values()
@@ -985,9 +1007,11 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         if witness == "X":
             return abstain(passage)
         snippets = new
-        passage = packet.passages[packet.spans[snippets[witness][0]][0]]
-        stages[-1]["governing_source"] = passage.id
     span_id, quote = snippets[witness]
+    citation = packet.spans[span_id][0]
+    if citation != passage.id:
+        passage = packet.passages[citation]
+        stages[-1]["governing_source"] = citation
     witness_digest = sha256(quote.encode()).hexdigest()
     stages[-1].update(citations=[passage.id], span_id=span_id, quote_sha256=[witness_digest])
 

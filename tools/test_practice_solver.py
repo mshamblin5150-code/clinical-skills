@@ -224,6 +224,38 @@ class PracticeSolverTests(unittest.TestCase):
         self.assertIn(RULE, echoed)
         self.assertNotIn("use green", echoed)
 
+    def test_post_treatment_check_can_use_the_same_edition_rule_for_its_purpose(self):
+        routine = "Buildings treated for mildew should be inspected quarterly to detect recurrence."
+        specific = "For occupied schools, inspect at four weeks to document eradication after treatment."
+        older = "For occupied schools, inspect at one week to document eradication after treatment."
+        evidence = {**EVIDENCE, "passages": [
+            {**PRIMARY_PASSAGE, "text": routine, "section": "Routine follow-up"},
+            {**PRIMARY_PASSAGE, "id": "specific", "text": specific, "section": "Occupied schools"},
+            {**PRIMARY_PASSAGE, "id": "older", "text": older, "version": "v3"},
+        ]}
+        item = {**ITEM, "question": ("An occupied school has completed treatment for mildew. When should it schedule "
+                                       "an inspection specifically to document eradication?"),
+                "choices": ["At four weeks", "Quarterly", "At one week"]}
+
+        def reader(task, fields, labels, port, timeout):
+            if "Sources" in fields:
+                return "A"
+            if sentences := fields.get("Source sentences"):
+                self.assertNotIn(older, repr(sentences))
+                return next((label for label, entry in sentences.items() if specific in repr(entry)), "A")
+            if "Proposed answer" in fields:
+                return "N"
+            if options := fields.get("Options"):
+                answer = "At four weeks" if specific in repr(fields) else "Quarterly"
+                return next(label for label, text in options.items() if text == answer)
+            return "Y"
+
+        with patch("practice_solver.single_letter", side_effect=reader):
+            result = solve_current(item, evidence)
+        self.assertEqual((result["status"], result["answer"], result["citations"]),
+                         ("answered", "At four weeks", ["specific"]))
+        self.assertEqual(result["reason"], specific)
+
     def test_missing_eligibility_result_is_grounded_in_the_governing_rule_in_both_formats(self):
         overview = "Intake includes a visual inspection, with or without a calibration record."
         rule = "Issue a permit only if the documented inspection result meets the acceptance criterion."

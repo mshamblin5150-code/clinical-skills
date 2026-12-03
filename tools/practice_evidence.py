@@ -28,7 +28,7 @@ import guidelines_currency
 import guidelines_search
 from practice_age_rows import GRADE_HEADER, select_age_row
 import practice_evidence_snapshot
-from practice_scope import absent_context, contradicts_context
+from practice_scope import CLEARANCE_CHECK, absent_context, contradicts_context
 from repo_root import output_root
 
 if TYPE_CHECKING:
@@ -398,12 +398,16 @@ def _manifest_source(entry: object) -> Source | None:
     )
 
 
-def _chunks(text: str) -> Iterator[str]:
+def _chunks(text: str, *, preserve_sentences: bool = False) -> Iterator[str]:
     text = re.sub(r"(?m)^ {0,3}#{1,6}[ \t]+.*$", "", text)
     for paragraph in re.split(r"\n\s*\n", text):
         paragraph = paragraph.strip()
         while len(paragraph) > MAX_PASSAGE_CHARS:
             end = paragraph.rfind(" ", 0, MAX_PASSAGE_CHARS + 1)
+            if preserve_sentences:
+                boundaries = list(re.finditer(r"[.!?](?=\s+[A-Z0-9])", paragraph[:MAX_PASSAGE_CHARS + 1]))
+                if boundaries and boundaries[-1].end() >= MAX_PASSAGE_CHARS // 2:
+                    end = boundaries[-1].end()
             end = end if end >= MAX_PASSAGE_CHARS // 2 else MAX_PASSAGE_CHARS
             yield paragraph[:end]
             paragraph = paragraph[end:].lstrip()
@@ -451,6 +455,7 @@ def _manifest_candidates(
         return
 
     query = set(WORD.findall(question.casefold()))
+    preserve_sentences = CLEARANCE_CHECK.search(question) is not None
     requested = _requested_pairs(re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1]) if within else set()
     publisher_sections: frozenset[str] = frozenset()
     publisher_title = None
@@ -503,7 +508,7 @@ def _manifest_candidates(
         tokens = WORD.findall(f"{source.title} {source.topic} {text}".casefold())
         matching = Counter(word for word in tokens if word in query)
         document_frequency.update(matching.keys())
-        excerpt = max((chunk for chunk in _chunks(text) if chunk not in exclude),
+        excerpt = max((chunk for chunk in _chunks(text, preserve_sentences=preserve_sentences) if chunk not in exclude),
                       key=lambda chunk: _decision_excerpt_score(chunk, query, requested), default="")
         table_header = None
         if public_snapshot and source.section == "Recommendation Summary":

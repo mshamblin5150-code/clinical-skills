@@ -20,6 +20,10 @@ EQUIVALENT_BRANCHES = re.compile(
     r"\bno\s+(?:distinction|difference)\s+between\s+(.+?)\s+(?:and|or|versus)\s+(.+)", re.IGNORECASE,
 )
 QUALIFIED_CLAIM = re.compile(r"\b(?:if|when|unless|until|before|after|once|provided|not|never|cannot|can['’]t)\b", re.I)
+CLEARANCE_CHECK = re.compile(
+    r"\btest[- ]of[- ]cure\b|\b(?:confirm|document|verify)\s+"
+    r"(?:(?:the|successful|microbiologi(?:c|cal))\s+){0,2}(?:cure|eradication|clearance)\b", re.I,
+)
 
 
 def unsupported_disputed_claim(answer: str, witness: str) -> bool:
