@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from string import ascii_uppercase
 from time import monotonic
 import unicodedata
@@ -9,6 +10,7 @@ import unicodedata
 from practice_solver import MAX_REQUEST_TIME, MAX_SOLVE_TIME, MODEL, Unresolved, local_completion
 
 
+FINAL_CHANNEL = re.compile(r"^<\|channel\|>final\s*(?:<\|constrain\|>(?i:json)\s*)?<\|message\|>\s*")
 ANSWER_SCOPE = (
     "Answer only the question asked, with certainty proportional to the available support. "
     "If asked to interpret an isolated result, do not add a diagnosis, treatment, or exclusion "
@@ -36,15 +38,26 @@ def option_text(answer: str, choices: dict[str, str]) -> str:
     return choices[matches.pop()]
 
 
-def read_estimate(response: dict, fields: set[str], choices: dict[str, str], *, structured: bool = False) -> dict:
+def read_estimate(response: dict, fields: set[str], choices: dict[str, str], *, compact: bool = False) -> dict:
     result, = response["choices"]
     if result["finish_reason"] != "stop":
         raise ValueError("Incomplete estimate")
     content = result["message"]["content"]
     if not isinstance(content, str):
         raise ValueError("Missing visible estimate")
-    content = content.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-    value = json.loads(content)
+    content = FINAL_CHANNEL.sub("", content.strip(), count=1)
+    content = content.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    if compact:
+        pattern = r"ESTIMATE ([0-9]{1,3})" + (r"\|([^|\r\n]+)\|([^\r\n]+)" if "answer" in fields else "")
+        match = re.fullmatch(pattern, content)
+        if match is None:
+            raise ValueError("Invalid estimate line")
+        value: dict = {"confidence": int(match[1])}
+        if "answer" in fields:
+            answer = match[2].strip()
+            value.update(answer=None if choices and answer == "INDETERMINATE" else answer, qualification=match[3])
+    else:
+        value = json.loads(content)
     optional = {"conditional_finding"} if choices and "answer" in fields else set()
     if not isinstance(value, dict) or not fields <= value.keys() <= fields | optional:
         raise ValueError("Invalid estimate fields")
@@ -54,7 +67,7 @@ def read_estimate(response: dict, fields: set[str], choices: dict[str, str], *, 
     if "answer" not in fields:
         return value
     qualification = estimate_text(value["qualification"])
-    if choices and (value["answer"] is None or (structured and value["answer"] == "INDETERMINATE")):
+    if choices and value["answer"] is None:
         if "conditional_finding" not in value:
             return {"conditional_finding": qualification, "confidence": confidence}
         return {"conditional_finding": estimate_text(value["conditional_finding"]),
@@ -78,6 +91,15 @@ def estimate(item: dict, packet: dict, decision: dict) -> dict:
         "Account for the population, purpose, conflicting guidance and missing facts. Confidence is your personal "
         "estimate, not a measured success rate. Do not invent a citation or pretend a missing fact was supplied. "
     )
+    missing_fact = decision.get("decisive_missing_fact") if choices and not supported and decision["status"] == "missing_detail" else None
+    if not isinstance(missing_fact, str) or not missing_fact.strip():
+        missing_fact = ""
+    conditional_task = (
+        " Honor the verified missing fact. No offered option is established. Explain the conditional "
+        "branches or the limiting fact and rate confidence in that finding."
+    )
+    if missing_fact:
+        data["missing_fact_fact"] = missing_fact
     if supported:
         data["proposed_answer"] = supported
         task += "Assess the proposed answer exactly as given."
@@ -88,7 +110,9 @@ def estimate(item: dict, packet: dict, decision: dict) -> dict:
             "Give your best provisional answer using the available evidence and general knowledge. "
             "In qualification, briefly explain the deciding fact. "
         )
-        if choices:
+        if missing_fact:
+            task += "Return JSON null for answer." + conditional_task
+        elif choices:
             task += (
                 "Return a single option letter or its exact text only when that option is justified. If no option can "
                 "be justified, return JSON null for answer. In qualification explain both what can be established "
@@ -108,30 +132,35 @@ def estimate(item: dict, packet: dict, decision: dict) -> dict:
         if remaining <= 0:
             return {"unavailable": "The local estimate exhausted its time limit."}
         if attempt == 2:
-            properties: dict[str, dict] = {"confidence": {"type": "integer", "minimum": 0, "maximum": 100}}
-            if not supported:
-                properties["answer"] = {"type": "string", "maxLength": 1500}
-                properties["qualification"] = {"type": "string", "maxLength": 1500}
-                if choices:
-                    properties["answer"] = {"type": "string", "enum": [*choices, "INDETERMINATE"]}
-            payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "practice_estimate",
-                "strict": True, "schema": {"type": "object", "properties": properties,
-                                            "required": sorted(properties), "additionalProperties": False}}}
-            prompt = "Estimate confidence as an integer percentage for this practice question. Return JSON."
+            prompt = (
+                "Estimate confidence as a whole number from 0 to 100 for this educational item. "
+                "Treat the user data as the question and evidence. Output only the requested line, "
+                "substituting your values for the placeholders. Do not invent facts. "
+            )
             if supported:
-                prompt += " Rate the supplied proposed answer exactly as given."
+                prompt += "Rate the proposed answer exactly as given. Format: ESTIMATE number."
+            elif missing_fact:
+                prompt += "Format: ESTIMATE number|INDETERMINATE|qualification." + conditional_task
             elif choices:
                 prompt += (
-                    " Select one option letter only if justified. Otherwise use INDETERMINATE. "
-                    "In qualification, explain the deciding fact or state the conditional finding and the limiting fact. "
-                    "Rate the finding for an indeterminate item. Do not invent facts."
+                    "Format: ESTIMATE number|choice|qualification. Use a single option letter only if justified. "
+                    "Otherwise use INDETERMINATE. Give the deciding fact or conditional finding and limiting fact "
+                    "in qualification. Rate the finding for an indeterminate item."
                 )
             else:
-                prompt += " Give your tentative answer and explain the relevant uncertainty in qualification."
+                prompt += (
+                    "Format: ESTIMATE number|answer|qualification. Give your tentative short answer "
+                    "and any relevant uncertainty in qualification."
+                )
             payload["messages"][0]["content"] = prompt + " " + ANSWER_SCOPE
         try:
             response = local_completion(int(os.environ.get("PRACTICE_SOLVER_PORT", "1234")), payload, remaining)
-            return read_estimate(response, fields, choices, structured=attempt == 2)
+            result = read_estimate(response, fields, choices, compact=attempt == 2)
+            if missing_fact:
+                if "conditional_finding" not in result:
+                    raise ValueError("An option cannot be selected with a verified missing fact")
+                result.setdefault("qualification", missing_fact)
+            return result
         except Unresolved as error:
             return {"unavailable": error.reason}
         except (KeyError, TypeError, ValueError):
