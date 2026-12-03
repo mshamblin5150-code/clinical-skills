@@ -93,6 +93,8 @@ NO_LIMITS = {
     "post_text": "a plain-text construction helper rather than a content-completeness grader",
     "post_html": "an HTML construction helper rather than a content-completeness grader",
     "practice_age_rows": "age range and table-row parsing used by practice_evidence and practice_solver, with no independent evidence verdict",
+    "practice_estimate": "bounded parsing of model self-ratings and provisional findings with no evidence verdict or measured accuracy claim",
+    "practice_gina_source": "extracts one diagnostic table row from a pinned source; practice_evidence owns the retrieval limits",
     "practice_numbers": "local arithmetic on recognized scenario and rule quantities, with no independent clinical applicability verdict",
     "practice_publisher_lookup": "approved one-document capture and per-batch transport used within practice_evidence.DECLARED_LIMITS",
     "practice_scope": "exact condition predicates used by the practice evidence and solver modules, which own the scope of the conclusion",

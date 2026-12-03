@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import artifact_lock_test_support  # noqa: F401
 import guidelines_catalog
 import practice_evidence as evidence
 import practice_gina_source as gina

@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import patch
 
+import artifact_lock_test_support  # noqa: F401
 from practice_estimate import estimate
 from blind_practice import render_summary
 

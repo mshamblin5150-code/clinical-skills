@@ -72,6 +72,8 @@ ROLES = {
     "split_census": (PRIMARY_SOURCE, "reads the corpus split census"),
     "guidelines_recs": (PRIMARY_SOURCE, "reads recommendation source documents"),
     "guidelines_build": (PRIMARY_SOURCE, "builds the guideline corpus artifacts"),
+    "practice_gina_source": (PRIMARY_SOURCE, "extracts the audited GINA diagnostic table from the pinned PDF"),
+    "practice_publisher_lookup": (OPTIONAL_SECONDARY, "treats unavailable GINA PDF extraction as no acquired evidence"),
     "threshold_sheet": (OPTIONAL_SECONDARY, "uses PDF reading only for tier 2 corroboration"),
     "render_scan": (OPTIONAL_SECONDARY, "grades retained render evidence"),
     "discussion_post_scan": (OPTIONAL_SECONDARY, "grades retained post images"),
