@@ -1395,10 +1395,10 @@ def solve(item: dict, evidence: dict, *, use_microtasks: bool = True, clarify_mi
             return result(failure.status, None, failure.reason)
         if candidate.status == "insufficient_evidence" and not candidate.citations:
             candidate = explain_uncovered(packet, candidate, stages)
-        outcome = result(candidate.status, candidate.answer, candidate.reason, candidate.citations)
+        verified_decision = result(candidate.status, candidate.answer, candidate.reason, candidate.citations)
         if packet.choices and candidate.status == "missing_detail" and candidate.decisive_missing_fact:
-            outcome["decisive_missing_fact"] = candidate.decisive_missing_fact
-        return outcome
+            verified_decision["decisive_missing_fact"] = candidate.decisive_missing_fact
+        return verified_decision
 
     accepted: Decision | None = None
     citations: dict[str, None] = {}
