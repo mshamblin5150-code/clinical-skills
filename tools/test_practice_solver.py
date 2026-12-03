@@ -620,10 +620,33 @@ class PracticeSolverTests(unittest.TestCase):
         self.assertTrue(result["reason"].endswith(RULE))
 
     def test_multiple_choice_rejects_visible_explanation_around_letter(self):
-        with model_server(["Based on the rule, A"]) as requests:
+        with model_server(["Based on the rule, A"] * 2) as requests:
             result = solve_current(ITEM, EVIDENCE)
         self.assertEqual((result["status"], result["answer"]), ("invalid_model_response", None))
-        self.assertEqual(len(requests), 1)
+        self.assertEqual(len(requests), 2)
+
+    def test_retries_malformed_source_once_then_uses_existing_answer_gates(self):
+        with model_server(("Based on the rule, A", *CONFIRMED)):
+            result = solve_current(ITEM, EVIDENCE)
+        self.assertEqual((result["status"], result["answer"]), ("answered", "Amber"))
+
+    def test_omitted_dimension_requires_the_cutoff_in_the_displayed_quote(self):
+        question = "A gauge reads 14 percent higher. The absolute change in milliliters is not reported. Does the gauge meet the criterion?"
+        caption = "Units aged ≥18 years require measurements before and after activation."
+        rule = "Qualifying gauges increase by 200 mL or more."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": caption + "\n\n" + rule}]}
+        with model_server(["A", "A", "U", "A", "Y", "A"]):
+            result = solve_current({**ITEM, "question": question}, packet)
+        self.assertEqual(result["status"], "missing_detail")
+        self.assertTrue(result["reason"].endswith(rule), result["reason"])
+
+    def test_procedure_without_measurement_cutoff_cannot_explain_the_stop(self):
+        question = "A gauge reads 14 percent higher. The volume gain in mL is not reported. Does it meet the criterion?"
+        caption = "Units aged ≥18 years require measurements before and after activation."
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": caption}]}
+        with model_server(["A", "A", "U"]):
+            result = solve_current({**ITEM, "question": question}, packet)
+        self.assertEqual((result["status"], result["answer"], result["citations"]), ("insufficient_evidence", None, []))
 
     def test_multiple_choice_classifies_a_missing_fact_after_witness_lookup_fails(self):
         with model_server(["A", "X", "M", "A", "Y"]) as requests:
