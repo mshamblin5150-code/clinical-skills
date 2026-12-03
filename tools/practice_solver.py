@@ -67,10 +67,19 @@ MISSING_RULE = re.compile(
     re.IGNORECASE,
 )
 QUANTITATIVE_INPUT = re.compile(
-    r"\b(?:amount|quantity|duration|dosage|dose|count|number|frequency|volume|concentration|total)\b", re.I,
+    r"\b(?:amount|quantity|duration|dosage|dose|count|number|frequency|volume|concentration|total|absolute change)\b", re.I,
 )
 NUMERIC_BOUND = re.compile(
     r"(?:[<>≤≥]=?|(?:at least|at most|more than|less than|no more than|no less than)\s+)\s*\d", re.I,
+)
+MEASUREMENT_CRITERION = re.compile(r"\b(?:criterion|criteria|threshold|cutoff|positive .{0,32}response)\b", re.I)
+POPULATION_AGE = re.compile(
+    r"(?:\b(?:aged?|adults?|children)\s*\(?|\()\s*(?:[<>≤≥]=?|at least|at most)?\s*"
+    r"\d+(?:[–-]\d+)?\s*years?\b", re.I,
+)
+MEASURE_CUTOFF = re.compile(
+    r"(?:[<>≤≥]=?|at least|at most|(?:greater|less) than(?: or equal to)?|more than|under|over|exceeds?)\s*\d"
+    r"|\d+(?:\.\d+)?\s*[^.;\n]{0,18}?\s+or (?:more|less|greater|higher|lower|fewer)\b", re.I,
 )
 PRIOR_ACTION = re.compile(
     r"\b(?:boosters?|renew(?:al|ing|ed)?|repeat(?:ed|ing)?|reissue(?:d)?|resubmit(?:ted)?|"
@@ -671,6 +680,10 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     ) -> Decision:
         fallback = Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
         possible_omissions = quantitative_omissions if quantitative_only else omissions
+        needs_cutoff = (len(possible_omissions) == 1 and possible_omissions[0] in quantitative_omissions
+                        and MEASUREMENT_CRITERION.search(packet.question) is not None)
+        if needs_cutoff and witness and not MEASURE_CUTOFF.search(POPULATION_AGE.sub("", witness[1])):
+            witness = None
         try:
             if witness is None:
                 scope = (passage,) if passage else primary.values()
@@ -682,8 +695,12 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                              and len(terms & set(re.findall(r"\b\w{3,}\b", span[1].casefold()))) >= min(2, len(terms))]
                     if gates:
                         spans = gates
-                snippets = dict(zip(OPTION_LETTERS, (span for span in spans if MISSING_RULE.search(span[1])
-                                                     and (not quantitative_only or NUMERIC_BOUND.search(span[1])))))
+                if needs_cutoff:
+                    candidates = [span for span in spans if MEASURE_CUTOFF.search(POPULATION_AGE.sub("", span[1]))]
+                else:
+                    candidates = [span for span in spans if MISSING_RULE.search(span[1])
+                                  and (not quantitative_only or NUMERIC_BOUND.search(span[1]))]
+                snippets = dict(zip(OPTION_LETTERS, candidates))
                 if not snippets:
                     return fallback
                 label = ask("missing_witness_selector", (
@@ -697,7 +714,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                     return fallback
                 witness = snippets[label]
             span_id, condition = witness
-            if not MISSING_RULE.search(condition) and not (quantitative_only and NUMERIC_BOUND.search(condition)):
+            if not needs_cutoff and not MISSING_RULE.search(condition) and not (quantitative_only and NUMERIC_BOUND.search(condition)):
                 return fallback
             if len(possible_omissions) > 1:
                 labels = dict(zip(OPTION_LETTERS, possible_omissions))
@@ -721,7 +738,8 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                     "it out. Use N if the rule is unrelated, the omitted information does not affect it, or any known "
                     "condition already rules it out. Evaluate the missing input; do not try to answer the original question."),
                     "YN", Question=packet.question,
-                    **{"Source rule": condition, "Explicitly omitted information": omission, **context})
+                    **{"Source rule": condition, "Explicitly omitted information": omission, **context,
+                       **({"Required check": "The cutoff must govern the exact missing measurement; a shared unit alone is insufficient."} if needs_cutoff else {})})
             else:
                 confirmed = ask("missing_fact_verifier", (
                     "Could the source decide this question after supplying the identifiable missing prerequisites of this rule? "
@@ -874,9 +892,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     source_task = ("Select the source on the requested decision across the stated age groups. A source can govern the "
                    "topic even when the age is unresolved. Use X when no source covers the decision." if uncertain_age else
                    "Select the source passage that governs this question. Use X if none has an applicable rule.")
-    threshold_question = any(NUMERIC_BOUND.search(p.text) for p in primary.values()) and re.search(
-        r"\b(?:criterion|criteria|threshold|cutoff|positive .{0,32}response)\b", packet.question, re.I,
-    )
+    threshold_question = MEASUREMENT_CRITERION.search(packet.question) and any(NUMERIC_BOUND.search(p.text) for p in primary.values())
     if threshold_question:
         source_task = (
             "Which source defines the requested measurement criterion for this population, test, and setting? "
@@ -884,8 +900,14 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             "the cutoff is interpreted using the same rule. Use X if no source defines the applicable criterion."
         )
     headings = {"Source headings": {code: f"{p.title} ({p.section})" for code, p in primary.items()}} if packet.subject_scoped or threshold_question else {}
-    source = ask("source_selector", source_task,
-                 "".join(primary) + "X", Question=packet.question, Sources=source_texts, **headings)
+    source_fields = {"Question": packet.question, "Sources": source_texts, **headings}
+    try:
+        source = ask("source_selector", source_task, "".join(primary) + "X", **source_fields)
+    except Unresolved as error:
+        if error.status != "invalid_model_response":
+            raise
+        source = ask("source_selector_retry", source_task + " Output just the single source label or X.",
+                     "".join(primary) + "X", **source_fields)
     if source == "X":
         if uncertain_age and len(primary) == 1:
             _, unresolved_age = age_scope(packet, next(iter(primary.values())), ask, stages)
