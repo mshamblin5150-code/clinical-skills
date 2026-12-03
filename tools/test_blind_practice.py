@@ -257,6 +257,21 @@ class PracticeBatch(unittest.TestCase):
                 self.assertEqual((counts["answered"], counts["correct"]), (0, 0))
                 self.assertEqual((counts["provisional_guesses"], counts["correct_provisional_guesses"]), (1, 1))
 
+    def test_conditional_finding_is_not_an_option_guess(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "ledger.db"
+            key = Path(tmp) / "key.json"
+            key.write_text('{"1":null}', encoding="utf-8")
+            items = bp.parse_items("1. Which tile?\nA. blue\nB. red")
+            bp.run(db, items, None, (), lambda *_: {"status": "no_match", "passages": []},
+                   lambda *_: dict(status="missing_detail", answer=None, reason="The switch is unknown.", citations=[]),
+                   estimate=lambda *_: dict(conditional_finding="Blue if the first switch was used.",
+                                            qualification="The switch is not named.", confidence=69))
+            for counts in bp.score(db, key).values():
+                self.assertEqual(counts["provisional_guesses"], 0)
+                self.assertEqual(counts["correct_provisional_guesses"], 0)
+                self.assertEqual(counts["abstained_on_unanswerable"], 1)
+
     def test_score_keeps_the_first_prediction_separate_from_a_recheck(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

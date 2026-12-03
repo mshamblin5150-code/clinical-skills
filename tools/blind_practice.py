@@ -386,10 +386,15 @@ def render_summary(result):
         assessment = item.get("estimate", {})
         if assessment.get("answer"):
             lines.append("Best guess (unverified): " + assessment["answer"])
+        conditional = assessment.get("conditional_finding")
+        if conditional:
+            lines.append("Conditional finding (unverified): " + conditional)
         if "confidence" in assessment:
-            lines.append(f"GPT-OSS confidence (self-estimated, uncalibrated): {assessment['confidence']}%")
+            scope = " in conditional finding" if conditional else ""
+            lines.append(f"GPT-OSS confidence{scope} (self-estimated, uncalibrated): {assessment['confidence']}%")
         if assessment.get("qualification"):
-            lines.append("Guess rationale: " + assessment["qualification"])
+            label = "Missing fact or limitation" if conditional else "Guess rationale"
+            lines.append(f"{label}: " + assessment["qualification"])
         if assessment.get("unavailable"):
             lines.append("Model estimate unavailable: " + assessment["unavailable"])
         if item.get("reason"):
