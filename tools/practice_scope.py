@@ -26,6 +26,24 @@ CLEARANCE_CHECK = re.compile(
 )
 
 
+# These constructions report an unresolved input, but do not by themselves establish
+# that resolving it would change the decision. That comparison belongs to the verifier.
+RECORD_GAP = re.compile(
+    r"\b(?:have|has|had)\s+not\s+(?:yet\s+)?(?:been\s+(?:reconciled|resolved|identified)|"
+    r"(?:established|determined|confirmed)\s+whether)\b|"
+    r"\b(?:cannot|can['’]t|could\s+not)\s+(?:recall|tell|determine)\s+whether\b|"
+    r"\b(?:record|chart|report|log|diary|history|form|account|file)\s+(?:omits?|omitted)\b|"
+    r"\b(?:gives?|provides?|records?|contains?)\s+no\s+(?:date|time|count|quantity|value|indication)\b|"
+    r"\b(?:is|are|was|were)\s+(?:lost|missing|omitted)\s+from\s+(?:the\s+)?"
+    r"(?:record|chart|report|log|diary|history|form|account|file)\b", re.I,
+)
+
+
+def reported_input_gaps(question: str) -> list[str]:
+    return [sentence for sentence in re.split(r"(?<=[.!?])\s+|\n+", question)
+            if len(sentence) <= 450 and not sentence.endswith("?") and RECORD_GAP.search(sentence)]
+
+
 def unsupported_disputed_claim(answer: str, witness: str) -> bool:
     """Check claims that verify a disputed record or explicitly equate two branches."""
     for clause in re.split(r"[.!?;]|\s+(?:but|yet)\s+", answer):

@@ -169,6 +169,10 @@ def checked_result(item, packet, decision):
     passages = {p["id"]: p for p in packet["passages"] if p["primary"]}
     ids = decision.get("citations", [])
     result = {k: decision[k] for k in ("status", "answer", "reason", "metrics") if k in decision}
+    missing = decision.get("decisive_missing_fact")
+    if (result["status"] == "missing_detail" and item["choices"] and isinstance(missing, str)
+            and 0 < len(missing) <= 450 and missing in item["question"]):
+        result["decisive_missing_fact"] = missing
     if result["status"] == "answered" and (
         decision.get("id", item["id"]) != item["id"]
         or not isinstance(ids, list) or not ids or any(i not in passages for i in ids)

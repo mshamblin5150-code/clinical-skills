@@ -292,6 +292,51 @@ class PracticeSolverTests(unittest.TestCase):
         self.assertIn(after, result["reason"])
         self.assertEqual(len(requests), 2)
 
+    def test_explicit_input_dispute_precedes_concrete_choice_and_survives_batch_validation(self):
+        from blind_practice import checked_result
+
+        statement = "The lot belongs either to the first site or the second; the records have not been reconciled."
+        question = statement + " Which site's threshold applies?"
+        item = {**ITEM, "question": question, "choices": ["First site's threshold", "Second site's threshold"]}
+        with patch("practice_solver.single_letter", return_value="D") as reader:
+            result = solve_current(item, EVIDENCE)
+        self.assertEqual(reader.call_count, 1)
+        self.assertEqual(result["status"], "missing_detail")
+        self.assertIsNone(result["answer"])
+        self.assertEqual(checked_result(item, EVIDENCE, result)["decisive_missing_fact"], statement)
+
+    def test_measurement_lost_from_record_cannot_be_inferred_from_its_absolute_change(self):
+        gap = "The baseline reading was lost from the record."
+        item = {**ITEM, "question": "A valve gains 240 mL during a calibrated test. " + gap
+                + " Did the valve meet the relative change criterion?",
+                "choices": ["Its gain exceeded 12 percent", "Its gain fell below 12 percent"]}
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE,
+                  "text": "A valve response requires a gain of ≥12 percent from baseline and ≥200 mL."}]}
+        with patch("practice_solver.single_letter", return_value="D"):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result.get("decisive_missing_fact")),
+                         ("missing_detail", None, gap))
+
+    def test_uncertain_reader_checks_both_possible_populations_before_releasing_a_choice(self):
+        gap = "The tags have not been reconciled."
+        item = {**ITEM, "question": "A gauge records 12 units and belongs to a red or blue valve. "
+                + gap + " Did it exceed its flag threshold?",
+                "choices": ["It exceeded its threshold", "It fell below its threshold"]}
+        packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE,
+                  "text": "Red valves flag above 10 units. Blue valves flag above 13 units."}]}
+        with model_server(["X", "D"]):
+            result = solve_current(item, packet)
+        self.assertEqual((result["status"], result["answer"], result.get("decisive_missing_fact")),
+                         ("missing_detail", None, gap))
+
+    def test_irrelevant_or_resolved_dispute_allows_the_supported_choice(self):
+        item = {**ITEM, "question": "The log omits whether the box was red or blue. Inspection now confirms "
+                "that the fixture flag is active. Which marker is assigned?"}
+        with patch("practice_solver.single_letter", side_effect=["G", *CONFIRMED]):
+            result = solve_current(item, EVIDENCE)
+        self.assertEqual((result["status"], result["answer"]), ("answered", "Amber"))
+        self.assertNotIn("decisive_missing_fact", result)
+
     def test_disputed_scenario_facts_run_the_same_governing_eligibility_proof(self):
         rule = "Use the audited queue only if the clearance result is positive."
         packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
@@ -702,7 +747,7 @@ class PracticeSolverTests(unittest.TestCase):
         item = {**ITEM, "question": f"The gauge increased by 14 percent. {omitted} Does it meet the criterion?"}
         rule = "Bench units: gauge increases by ≥12 percent and by ≥200 mL."
         packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
-        with model_server(["A", "A", "X", "Y", "A"]):
+        with model_server(["G", "A", "A", "X", "Y", "A"]):
             result = solve_current(item, packet)
         self.assertEqual((result["status"], result["answer"], result["citations"]), ("missing_detail", None, ["protocol"]))
         self.assertIn(omitted, result["reason"])
@@ -713,7 +758,7 @@ class PracticeSolverTests(unittest.TestCase):
         item = {**ITEM, "question": f"{omitted} Which calibration is required?"}
         rule = "Bench units: gauge increases by ≥12 percent and by ≥200 mL."
         packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
-        with model_server(["A", "A", "X", "N", "X"]):
+        with model_server(["G", "A", "A", "X", "N", "X"]):
             result = solve_current(item, packet)
         self.assertEqual((result["status"], result["answer"], result["citations"]), ("insufficient_evidence", None, []))
 
@@ -722,7 +767,7 @@ class PracticeSolverTests(unittest.TestCase):
         item = {**ITEM, "question": f"A line is running. {omitted} Which queue handles its output?"}
         rule = "Move a running line to senior review when its total production exceeds 200 pieces."
         packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
-        with model_server(["A", "X", "M", "A", "Y", "A"]):
+        with model_server(["G", "A", "X", "M", "A", "Y", "A"]):
             result = solve_current(item, packet)
         self.assertEqual((result["status"], result["answer"], result["citations"]),
                          ("missing_detail", None, ["protocol"]))
@@ -733,7 +778,7 @@ class PracticeSolverTests(unittest.TestCase):
         item = {**ITEM, "question": "The line is shut down. The log omits its daily output. Which queue applies?"}
         rule = "Use the senior queue for a running line after its total production exceeds 200 pieces."
         packet = {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": rule}]}
-        with model_server(["A", "X", "M", "A", "Y", "X"]):
+        with model_server(["G", "A", "X", "M", "A", "Y", "X"]):
             result = solve_current(item, packet)
         self.assertEqual((result["status"], result["answer"], result["citations"]),
                          ("insufficient_evidence", None, []))
