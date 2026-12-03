@@ -161,9 +161,9 @@ class ApprovedCDCReferenceTests(unittest.TestCase):
             captures = practice_cdc_sources.materialize(root, pages().__getitem__)
             table = next(row for row in captures if row["url"] == OUTPATIENT
                          and row["section"].endswith("Acute rhinosinusitis — Diagnosis"))
-            self.assertEqual((root / table["path"]).read_text(), f'{table["section"]}\nFixture rhinosinusitis criteria.\n')
+            self.assertEqual((root / table["path"]).read_text(encoding="utf-8"), f'{table["section"]}\nFixture rhinosinusitis criteria.\n')
             pregnancy = next(row for row in captures if row["url"] == CHLAMYDIA and row["section"].endswith("Pregnancy"))
-            body = (root / pregnancy["path"]).read_text()
+            body = (root / pregnancy["path"]).read_text(encoding="utf-8")
             self.assertEqual(pregnancy["version"], "2021-07-22")
             self.assertIn("Fixture Pregnancy Schedule\nFixture special timing.", body)
             self.assertNotIn("Fixture other population.", body)
