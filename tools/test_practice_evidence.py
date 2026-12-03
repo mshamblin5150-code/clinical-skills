@@ -422,6 +422,37 @@ class PracticeEvidenceTests(unittest.TestCase):
         self.assertEqual(passage["url"].lower(), "https://doi.org/10.1161/cir.0000000000001423")
         self.assertEqual(passage["freshness"], "registry_current")
 
+    def test_current_catalog_edition_can_use_its_exact_publisher_document(self) -> None:
+        name = "GINA-Summary-Guide-2026-WEB-WMS"
+        folder = self.corpus / "GINA"
+        folder.mkdir()
+        first = "GINA explains the synthetic amber lung assessment."
+        second = "The paired amber signal is measured using the violet dial."
+        (folder / f"{name}.txt").write_text(f"Introduction.\f{first}\n{second}")
+        manifest = {"producer": trusted_extraction_producer(), "documents": [{
+            "doc_id": f"GINA/{name}", "title": name, "society": "GINA",
+            "source": f"GINA/{name}.pdf", "output": f"GINA/{name}.txt",
+            "document_class": "guideline", "pages": 2, "boilerplate": [], "margin_stripped": [],
+        }]}
+        (self.corpus / "manifest.json").write_text(json.dumps(manifest))
+        database = self.root / "index.sqlite"
+        guidelines_index.build(self.corpus, database)
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(database)}):
+            found = retrieve("What does GINA say about measuring the paired amber signal?")
+        passages = [passage for passage in found["passages"] if passage["primary"]]
+        self.assertTrue(any(second in passage["text"] and passage["section"] == "Page 2"
+                            and passage["url"].endswith(f"/{name}.pdf") for passage in passages))
+
+    def test_local_edition_locator_does_not_acquire_an_unrelated_publisher_excerpt(self):
+        from unittest.mock import Mock
+
+        acquire = Mock()
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(self.root / "missing.sqlite")}):
+            result = retrieve("Under GINA, how often should an inhaler technique review take place?",
+                              publisher_lookup=acquire)
+        self.assertIn("index_unavailable", result["issues"])
+        acquire.acquire.assert_not_called()
+
     def test_source_outside_corpus_is_an_access_failure(self) -> None:
         (self.root / "outside.txt").write_text("Amber lung workup source.", encoding="utf-8")
         self.write_manifest(record("../outside.txt"))
