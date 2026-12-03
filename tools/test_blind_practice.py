@@ -198,6 +198,80 @@ class PracticeBatch(unittest.TestCase):
                 bp.run(db, bp.parse_items("1. One"), None, (), None, None)
             self.assertEqual(db.read_bytes(), before)
 
+    def test_interrupted_estimate_resumes_the_same_saved_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "ledger.db"
+            items = bp.parse_items("1. Which marker?")
+            def retrieve(*_):
+                return {"status": "no_match", "passages": []}
+            def solve(*_):
+                return dict(status="no_match", answer=None, reason="No passage.", citations=[])
+            def interrupt(*_):
+                raise KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                bp.run(db, items, None, (), retrieve, solve, estimate=interrupt)
+            self.assertTrue(bp.report(db)["items"][0]["estimate_pending"])
+            result = bp.run(db, items, None, (), retrieve, lambda *_: self.fail("Repeated verification"),
+                            estimate=lambda *_: {"answer": "blue", "confidence": 30, "qualification": "Guess."})
+            row, = result["items"]
+            self.assertEqual(row["attempts"], 1)
+            self.assertNotIn("estimate_pending", row)
+
+    def test_score_keeps_the_key_unopened_until_the_estimate_finishes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "ledger.db"
+            key = Path(tmp) / "unopened-key.json"
+            items = bp.parse_items("1. Which color?\nA. blue\nB. red")
+
+            def retrieve(*_):
+                return {"status": "no_match", "passages": []}
+
+            def solve(*_):
+                return dict(status="no_match", answer=None, reason="No passage.", citations=[])
+
+            def interrupt(*_):
+                raise KeyboardInterrupt
+
+            with self.assertRaises(KeyboardInterrupt):
+                bp.run(db, items, None, (), retrieve, solve, estimate=interrupt)
+            self.assertEqual(bp.report(db)["pending"], 0)
+            with self.assertRaisesRegex(ValueError, "Finish the first pass before opening the answer key"):
+                bp.score(db, key)
+
+            bp.run(db, items, None, (), retrieve, solve,
+                   estimate=lambda *_: {"answer": "blue", "confidence": 30, "qualification": "Guess."})
+            key.write_text('{"1":"blue"}', encoding="utf-8")
+            self.assertEqual(bp.score(db, key)["first"]["correct_provisional_guesses"], 1)
+
+    def test_saved_guess_is_scored_separately_and_never_counted_as_verified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "ledger.db"
+            key = Path(tmp) / "key.json"
+            key.write_text('{"1":"blue"}')
+            items = bp.parse_items("1. Which tile?\nA. blue\nB. red")
+            bp.run(db, items, None, (), lambda *_: {"status": "no_match", "passages": []},
+                   lambda *_: dict(status="no_match", answer=None, reason="No passage.", citations=[]),
+                   estimate=lambda *_: dict(answer="blue", confidence=40, qualification="Assuming a cool color."))
+            self.assertEqual(bp.report(db)["items"][0]["estimate"]["confidence"], 40)
+            for counts in bp.score(db, key).values():
+                self.assertEqual((counts["answered"], counts["correct"]), (0, 0))
+                self.assertEqual((counts["provisional_guesses"], counts["correct_provisional_guesses"]), (1, 1))
+
+    def test_conditional_finding_is_not_an_option_guess(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "ledger.db"
+            key = Path(tmp) / "key.json"
+            key.write_text('{"1":null}', encoding="utf-8")
+            items = bp.parse_items("1. Which tile?\nA. blue\nB. red")
+            bp.run(db, items, None, (), lambda *_: {"status": "no_match", "passages": []},
+                   lambda *_: dict(status="missing_detail", answer=None, reason="The switch is unknown.", citations=[]),
+                   estimate=lambda *_: dict(conditional_finding="Blue if the first switch was used.",
+                                            qualification="The switch is not named.", confidence=69))
+            for counts in bp.score(db, key).values():
+                self.assertEqual(counts["provisional_guesses"], 0)
+                self.assertEqual(counts["correct_provisional_guesses"], 0)
+                self.assertEqual(counts["abstained_on_unanswerable"], 1)
+
     def test_score_keeps_the_first_prediction_separate_from_a_recheck(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -215,3 +289,4 @@ class PracticeBatch(unittest.TestCase):
             self.assertEqual(result["first"]["correct"], 0)
             self.assertEqual(result["latest"]["correct"], 1)
             self.assertEqual(result["first"]["answered"], 1)
+            self.assertNotIn("provisional_guesses", result["latest"])

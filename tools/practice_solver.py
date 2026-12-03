@@ -22,7 +22,7 @@ from practice_age_rows import (
     wholly_covered, without_age_estimate,
 )
 from practice_numbers import ELAPSED_MINIMUM, comparisons, elapsed_below_minimum, elapsed_rule_scope
-from practice_scope import absent_context, contradicts_context, unsupported_disputed_claim
+from practice_scope import CLEARANCE_CHECK, absent_context, contradicts_context, reported_input_gaps, unsupported_disputed_claim
 
 
 MODEL = "openai/gpt-oss-20b"
@@ -158,6 +158,7 @@ class Decision:
     reason: str
     citations: tuple[str, ...]
     witnesses: tuple[str, ...]
+    decisive_missing_fact: str | None = None
 
 
 def as_text(value: object, limit: int) -> str:
@@ -553,7 +554,7 @@ def prove_eligibility(packet: Packet, passage: Passage, gap: str, ask, stages: l
         Question=packet.question, **{"Unavailable information": gap, "Eligibility rule": rule})
     if outcome == "M":
         return Decision("missing_detail", None, f"{gap}\nThe eligibility rule requires this information: {rule}",
-                        (source,), (sha256(rule.encode()).hexdigest(),))
+                        (source,), (sha256(rule.encode()).hexdigest(),), gap)
     return span if outcome == "G" else need_rule
 
 
@@ -636,7 +637,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             reason = f"{omission}\nThe applicable source criterion is: {condition}"
         else:
             reason = f"The scenario lacks information required by this source condition: {condition}" if clarify_missing_detail else condition
-        return Decision("missing_detail", None, reason, (citation,), (digest,))
+        return Decision("missing_detail", None, reason, (citation,), (digest,), omission)
 
     missing_result = r"(?:has|have|contains?) no\s+(?P<assessment>(?:\w+\s+){1,5})(?:results?|readings?|measurements?)"
     omission_cue = re.compile(
@@ -673,7 +674,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         witnesses = (*decision.witnesses, sha256(quote.encode()).hexdigest())
         stages[-1].update(citations=list(decision.citations), span_ids=[span_id, other], quote_sha256=list(witnesses))
         reason = f"{omission}\nThe source gives two thresholds depending on that detail.\n{rule}\n{quote}\n{comparison}"
-        return Decision(decision.status, None, reason, decision.citations, witnesses)
+        return Decision(decision.status, None, reason, decision.citations, witnesses, decision.decisive_missing_fact)
 
     def prove_missing(
         passage: Passage | None, witness: tuple[str, str] | None = None, *, quantitative_only: bool = False,
@@ -886,6 +887,36 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             return prove_conflict()
         return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
 
+    for reported_gap in reported_input_gaps(packet.question):
+        dependency = ask("case_input_dependency", (
+            "Check whether the reported unknown makes all concrete choices unsafe to assert. Read the full wording "
+            "of each choice, including any reason it asserts. Compare plausible opposite values of the unknown "
+            "while keeping established facts fixed. Missing documentation is neither a negative result nor zero. "
+            "D means the requested choice changes across these values or every concrete option requires asserting an "
+            "unknown fact, and no offered conditional choice accurately states the limitation. You can find this "
+            "dependency from the scenario and choices themselves if their concrete claims directly turn on the unknown; "
+            "do not claim any missing clinical rule was retrieved. G means the record independently resolves the input, "
+            "the input is unrelated to the requested decision, or an option is supported for all plausible values. "
+            "Use X if you cannot determine either relationship. Do not choose a default medical action in this check."), "DGX", Question=packet.question,
+            **{"Reported input": reported_gap, "Choices": list(packet.choices.values()), "Sources": source_texts})
+        if dependency == "X":
+            check = ask("case_input_dependency_check", (
+                "Compare the requested decision across plausible values of the unresolved input. D means two values "
+                "consistent with all established facts would require different concrete choices, and no offered "
+                "conditional or invariant choice answers the question. G means the record elsewhere resolves the input, "
+                "it is incidental, or a choice is supported regardless of its value. Use X if you cannot determine "
+                "the dependency from the scenario and supplied rules. Consider the actual question, not whether the "
+                "record has missing information in general."), "DGX", Question=packet.question,
+                **{"Reported input": reported_gap, "Choices": list(packet.choices.values()), "Sources": source_texts})
+            if check == "D":
+                dependency = check
+        if dependency == "D":
+            return Decision("missing_detail", None, f"The requested choice depends on an unresolved input. {reported_gap}",
+                            (), (), reported_gap)
+        if dependency == "X":
+            return Decision("insufficient_evidence", None,
+                            f"The available evidence did not resolve the effect of this input. {reported_gap}", (), ())
+
     stated_age = question_age(packet.question)
     uncertain_age = stated_age is not None and stated_age.lower != stated_age.upper
     gap = eligibility_gap(packet.question)
@@ -955,6 +986,7 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
             "in the question. If a necessary condition is absent or contradicted, or the rule is restricted to a different "
             "time or population, it does not apply. A fact the question omits is unknown. It does not establish the positive "
             "or negative version of a condition. Use X if none applies. Prefer an applicable exception over a general rule.")
+        witness_fields: dict[str, dict[str, str]] = {}
         if threshold_question:
             witness_task = (
                 "Select the quoted rule defining the requested measurement criterion for the case population, test "
@@ -962,10 +994,31 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
                 "defines this criterion for this case. Select the population row giving the actual measurement "
                 "cutoff. A table caption, an age range or a description of test procedure alone cannot establish it."
             )
+        elif CLEARANCE_CHECK.search(packet.question):
+            document = passage.url.partition("#")[0]
+            siblings = [relevant_witnesses(packet, other.id) for other in primary.values()
+                        if other.id != passage.id and other.url.partition("#")[0] == document
+                        and other.version == passage.version]
+            snippets = dict(zip(OPTION_LETTERS, (
+                candidate for group in zip_longest(snippets.values(), *siblings)
+                for candidate in group if candidate is not None and CLEARANCE_CHECK.search(candidate[1])
+            )))
+            if not snippets:
+                return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
+            witness_task = (
+                "Which source sentence establishes the requested clearance check for the exact population in the "
+                "question? Confirming clearance and screening for reinfection are separate decisions. Use the section "
+                "headings for scope and choose X if no rule actually applies to this case."
+            )
+            witness_fields["Source headings"] = {
+                code: packet.passages[packet.spans[span][0]].section for code, (span, _) in snippets.items()
+            }
         witness = ask("witness_selector", witness_task,
             "".join(snippets) + "X", Question=packet.question,
-            **{"Source sentences": {code: text for code, (_, text) in snippets.items()}})
+            **{"Source sentences": {code: text for code, (_, text) in snippets.items()}, **witness_fields})
     if witness == "X":
+        if CLEARANCE_CHECK.search(packet.question):
+            return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
         tried = {normalized(quote) for _, quote in snippets.values()}
         document = passage.url.partition("#")[0]
         siblings = [relevant_witnesses(packet, other.id) for other in primary.values()
@@ -985,9 +1038,11 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
         if witness == "X":
             return abstain(passage)
         snippets = new
-        passage = packet.passages[packet.spans[snippets[witness][0]][0]]
-        stages[-1]["governing_source"] = passage.id
     span_id, quote = snippets[witness]
+    citation = packet.spans[span_id][0]
+    if citation != passage.id:
+        passage = packet.passages[citation]
+        stages[-1]["governing_source"] = citation
     witness_digest = sha256(quote.encode()).hexdigest()
     stages[-1].update(citations=[passage.id], span_id=span_id, quote_sha256=[witness_digest])
 
@@ -1340,7 +1395,10 @@ def solve(item: dict, evidence: dict, *, use_microtasks: bool = True, clarify_mi
             return result(failure.status, None, failure.reason)
         if candidate.status == "insufficient_evidence" and not candidate.citations:
             candidate = explain_uncovered(packet, candidate, stages)
-        return result(candidate.status, candidate.answer, candidate.reason, candidate.citations)
+        verified_decision = result(candidate.status, candidate.answer, candidate.reason, candidate.citations)
+        if packet.choices and candidate.status == "missing_detail" and candidate.decisive_missing_fact:
+            verified_decision["decisive_missing_fact"] = candidate.decisive_missing_fact
+        return verified_decision
 
     accepted: Decision | None = None
     citations: dict[str, None] = {}

@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import artifact_lock_test_support  # noqa: F401
 import guidelines_catalog
 import practice_evidence as evidence
 import practice_gina_source as gina
@@ -30,7 +31,10 @@ class GinaRoutingTests(unittest.TestCase):
                 return b"%PDF-wrong-edition"
 
             root = Path(folder)
-            with patch.object(evidence, "output_root", return_value=root):
+            with (
+                patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(root / "missing.sqlite")}),
+                patch.object(evidence, "output_root", return_value=root),
+            ):
                 packet = evidence.retrieve(question, publisher_lookup=PublisherLookup(root / "cache", download=wrong_document))
             self.assertEqual(requests, ["https://ginasthma.org/wp-content/uploads/2026/07/GINA-Summary-Guide-2026-WEB-WMS.pdf"])
             self.assertFalse(any(p["primary"] for p in packet["passages"]))
@@ -53,6 +57,7 @@ class GinaRoutingTests(unittest.TestCase):
                 return pdf
 
             with (
+                patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(root / "missing.sqlite")}),
                 patch.object(evidence, "output_root", return_value=root),
                 patch.object(gina, "PDF_SHA256", sha256(pdf).hexdigest()),
                 patch.object(gina, "_diagnostic_page", return_value=page),

@@ -121,7 +121,7 @@ def report(path):
 
 def score(path, key_file):
     saved = report(path)
-    if saved["pending"] or not saved["total"]:
+    if saved["pending"] or not saved["total"] or any(item.get("estimate_pending") for item in saved["items"]):
         raise ValueError("Finish the first pass before opening the answer key.")
     keys = json.loads(key_file.read_text(encoding="utf-8-sig"))
     ids = {item["id"] for item in saved["items"]}
@@ -145,11 +145,17 @@ def score(path, key_file):
     def metrics(items):
         answered = [i for i in items if i["status"] == "answered"]
         correct = sum(i["answer"] == keys[i["id"]] for i in answered)
-        return {"total": len(items), "answered": len(answered), "correct": correct,
+        metrics = {"total": len(items), "answered": len(answered), "correct": correct,
                 "wrong_answers": len(answered) - correct, "coverage": len(answered) / len(items),
                 "accuracy_among_answered": correct / len(answered) if answered else None,
                 "missed_answerable": sum(i["status"] != "answered" and keys[i["id"]] is not None for i in items),
                 "abstained_on_unanswerable": sum(i["status"] != "answered" and keys[i["id"]] is None for i in items)}
+
+        guesses = [i for i in items if i.get("estimate", {}).get("answer") and i["status"] != "answered"]
+        if any("estimate" in i for i in items):
+            metrics["provisional_guesses"] = len(guesses)
+            metrics["correct_provisional_guesses"] = sum(i["estimate"]["answer"] == keys[i["id"]] for i in guesses)
+        return metrics
 
     return {"first": metrics(first_predictions), "latest": metrics(saved["items"])}
 
@@ -163,6 +169,10 @@ def checked_result(item, packet, decision):
     passages = {p["id"]: p for p in packet["passages"] if p["primary"]}
     ids = decision.get("citations", [])
     result = {k: decision[k] for k in ("status", "answer", "reason", "metrics") if k in decision}
+    missing = decision.get("decisive_missing_fact")
+    if (result["status"] == "missing_detail" and item["choices"] and isinstance(missing, str)
+            and 0 < len(missing) <= 450 and missing in item["question"]):
+        result["decisive_missing_fact"] = missing
     if result["status"] == "answered" and (
         decision.get("id", item["id"]) != item["id"]
         or not isinstance(ids, list) or not ids or any(i not in passages for i in ids)
@@ -204,7 +214,7 @@ def runtime_identity():
     identity = {"model": MODEL, "files": {
         name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
         for name in ("blind_practice.py", "practice_evidence.py", "practice_solver.py", "practice_numbers.py",
-                     "practice_age_rows.py", "practice_strength.py", "practice_scope.py", "practice_publisher_lookup.py",
+                     "practice_estimate.py", "practice_age_rows.py", "practice_strength.py", "practice_scope.py", "practice_publisher_lookup.py",
                      "practice_cdc_sources.py", "practice_evidence_snapshot.py")
     }}
     port = int(os.environ.get("PRACTICE_SOLVER_PORT", "1234"))
@@ -277,7 +287,7 @@ def decide(item, packet, source_root, solve, lookup):
 
 
 def run(path, items, source_root, reopen, retrieve, solve, *, pending_only=False, changed=False, progress=None,
-        runtime=None, lookup=None):
+        runtime=None, lookup=None, estimate=None):
     path = ledger_path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with hold(path, "blind practice batch"):
@@ -315,21 +325,35 @@ def run(path, items, source_root, reopen, retrieve, solve, *, pending_only=False
             stored = report(path)["items"]
             for ordinal, row in enumerate(stored, 1):
                 key = row["id"]
-                if not changed and key not in reopen and (row["status"] == "answered" or
+                unfinished = estimate is not None and row.get("estimate_pending") and key not in reopen
+                if not unfinished and not changed and key not in reopen and (row["status"] == "answered" or
                                          (pending_only and row["status"] != "pending")):
                     continue
                 item = json.loads(payload[key])
                 packet = retrieve(item["question"], source_root)
-                if (changed and key not in reopen and row.get("evidence_digest") == packet_digest(packet)
-                        and row.get("runtime") == runtime):
+                unchanged = row.get("evidence_digest") == packet_digest(packet) and row.get("runtime") == runtime
+                if not unfinished and changed and key not in reopen and unchanged:
                     continue
-                result = decide(item, packet, source_root, solve, lookup)
-                if runtime is not None:
-                    result["runtime"] = runtime
-                with db:
-                    attempt = db.execute("INSERT INTO attempts(id,result) VALUES (?,?)",
-                                         (key, json.dumps(result, ensure_ascii=False)))
-                    db.execute("UPDATE questions SET latest=? WHERE id=?", (attempt.lastrowid, key))
+                if unfinished and unchanged:
+                    seq, raw = db.execute("SELECT a.seq,a.result FROM attempts a JOIN questions q ON q.latest=a.seq "
+                                          "WHERE q.id=?", (key,)).fetchone()
+                    result = json.loads(raw)
+                else:
+                    result = decide(item, packet, source_root, solve, lookup)
+                    if runtime is not None:
+                        result["runtime"] = runtime
+                    if estimate is not None:
+                        result["estimate_pending"] = True
+                    with db:
+                        attempt = db.execute("INSERT INTO attempts(id,result) VALUES (?,?)",
+                                             (key, json.dumps(result, ensure_ascii=False)))
+                        seq = attempt.lastrowid
+                        db.execute("UPDATE questions SET latest=? WHERE id=?", (seq, key))
+                if estimate is not None:
+                    result["estimate"] = estimate(item, packet, result)
+                    result.pop("estimate_pending", None)
+                    with db:
+                        db.execute("UPDATE attempts SET result=? WHERE seq=?", (json.dumps(result, ensure_ascii=False), seq))
                 if progress is not None:
                     progress(ordinal, len(stored), key, result["status"])
     return report(path)
@@ -355,9 +379,28 @@ def review_queue(saved):
 def render_summary(result):
     lines = [f"{result['answered']} answered, {result['unresolved']} unresolved, "
              f"{result['pending']} pending of {result['total']}.", f"Saved at {result['ledger']}"]
+    guesses = sum(bool(i.get("estimate", {}).get("answer")) for i in result["items"])
+    if guesses:
+        lines.append(f"{guesses} unresolved item(s) have an unverified best guess below.")
     for item in result["items"]:
         lines.extend(["", f"{item['id']}. {item['question']}",
                       str(item.get("answer") or item["status"].replace("_", " "))])
+        if item.get("estimate_pending"):
+            lines.append("The verification decision is saved. The model estimate is pending.")
+        assessment = item.get("estimate", {})
+        if assessment.get("answer"):
+            lines.append("Best guess (unverified): " + assessment["answer"])
+        conditional = assessment.get("conditional_finding")
+        if conditional:
+            lines.append("Conditional finding (unverified): " + conditional)
+        if "confidence" in assessment:
+            scope = " in conditional finding" if conditional else ""
+            lines.append(f"GPT-OSS confidence{scope} (self-estimated, uncalibrated): {assessment['confidence']}%")
+        if assessment.get("qualification"):
+            label = "Missing fact or limitation" if conditional else "Guess rationale"
+            lines.append(f"{label}: " + assessment["qualification"])
+        if assessment.get("unavailable"):
+            lines.append("Model estimate unavailable: " + assessment["unavailable"])
         if item.get("reason"):
             lines.append(item["reason"])
         lookup = item.get("lookup", {}).get("status")
@@ -420,6 +463,7 @@ def main(argv):
                 results = history_db.execute("SELECT result FROM attempts WHERE id=? ORDER BY seq", (args.item,))
                 result = {"id": args.item, "attempts": [json.loads(r[0]) for r in results]}
         else:
+            from practice_estimate import estimate
             from practice_evidence import lookup_again, retrieve
             from practice_publisher_lookup import CACHE_NAME, PublisherLookup
             from practice_solver import solve
@@ -437,7 +481,7 @@ def main(argv):
             find_evidence = partial(retrieve, publisher_lookup=PublisherLookup(output_root() / CACHE_NAME))
             result = run(db, items, args.sources, getattr(args, "recheck", []), find_evidence, decide,
                          changed=getattr(args, "changed", False), progress=progress, runtime=runtime_identity(),
-                         lookup=lookup_again)
+                         lookup=lookup_again, estimate=estimate)
         if getattr(args, "format", "json") == "text":
             print(render_summary(result))
         else:

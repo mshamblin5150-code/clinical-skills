@@ -111,6 +111,21 @@ class PracticeEvidenceTests(unittest.TestCase):
         self.assertEqual(passage["url"], "https://example.org/amber-lung/initial")
         self.assertIs(passage["primary"], True)
 
+    def test_clearance_query_keeps_the_complete_purpose_and_timing_sentence(self):
+        background = "Background instructions are maintained at the regional office. " * 10
+        rule = ("For occupied schools, use the amber specimen to document eradication of mildew "
+                "approximately four weeks after cleaning is completed.")
+        surveillance = "Inspect all cleaned buildings quarterly to detect recurrence."
+        (self.corpus / "mildew.txt").write_text(f"{background}{rule} {surveillance}", encoding="utf-8")
+        self.write_manifest(record("mildew.txt", title="Mildew guidance", topic="mildew cleaning"))
+
+        result = retrieve("An occupied school completes cleaning for mildew. What should be scheduled to document eradication?",
+                          self.corpus)
+
+        passage, = result["passages"]
+        self.assertIn(rule, passage["text"])
+        self.assertLessEqual(len(passage["text"]), MAX_PASSAGE_CHARS)
+
     def test_absent_index_leaves_catalog_and_coverage_locators(self) -> None:
         with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(self.root / "absent.sqlite")}):
             result = retrieve("Who should receive osteoporosis screening for fracture prevention?")
@@ -322,6 +337,8 @@ class PracticeEvidenceTests(unittest.TestCase):
              "Synthetic prenatal hepatitis B infection screening uses the marked specimen at the first prenatal visit."),
             ("adults", adult, "Hepatitis B infection screening in adolescents and adults",
              "Synthetic hepatitis B infection screening is offered to adults with the named risk factor."),
+            ("other-adults", "https://example.org/adult-hbv-screening", "Hepatitis B infection screening in adults",
+             "Synthetic adult hepatitis B infection screening uses a separate eligibility rule."),
             ("vaccine", vaccine, "Hepatitis B Vaccine Administration",
              "Synthetic hepatitis B vaccination is offered to adults at this visit. See other guidance for screening."),
             ("other-screening", uspstf + "hepatitis-c-screening", "Hepatitis C infection screening",
@@ -406,6 +423,37 @@ class PracticeEvidenceTests(unittest.TestCase):
         self.assertEqual(passage["section"], "Page 2")
         self.assertEqual(passage["url"].lower(), "https://doi.org/10.1161/cir.0000000000001423")
         self.assertEqual(passage["freshness"], "registry_current")
+
+    def test_current_catalog_edition_can_use_its_exact_publisher_document(self) -> None:
+        name = "GINA-Summary-Guide-2026-WEB-WMS"
+        folder = self.corpus / "GINA"
+        folder.mkdir()
+        first = "GINA explains the synthetic amber lung assessment."
+        second = "The paired amber signal is measured using the violet dial."
+        (folder / f"{name}.txt").write_text(f"Introduction.\f{first}\n{second}")
+        manifest = {"producer": trusted_extraction_producer(), "documents": [{
+            "doc_id": f"GINA/{name}", "title": name, "society": "GINA",
+            "source": f"GINA/{name}.pdf", "output": f"GINA/{name}.txt",
+            "document_class": "guideline", "pages": 2, "boilerplate": [], "margin_stripped": [],
+        }]}
+        (self.corpus / "manifest.json").write_text(json.dumps(manifest))
+        database = self.root / "index.sqlite"
+        guidelines_index.build(self.corpus, database)
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(database)}):
+            found = retrieve("What does GINA say about measuring the paired amber signal?")
+        passages = [passage for passage in found["passages"] if passage["primary"]]
+        self.assertTrue(any(second in passage["text"] and passage["section"] == "Page 2"
+                            and passage["url"].endswith(f"/{name}.pdf") for passage in passages))
+
+    def test_local_edition_locator_does_not_acquire_an_unrelated_publisher_excerpt(self):
+        from unittest.mock import Mock
+
+        acquire = Mock()
+        with patch.dict("os.environ", {"CLINICAL_GUIDELINES_INDEX": str(self.root / "missing.sqlite")}):
+            result = retrieve("Under GINA, how often should an inhaler technique review take place?",
+                              publisher_lookup=acquire)
+        self.assertIn("index_unavailable", result["issues"])
+        acquire.acquire.assert_not_called()
 
     def test_source_outside_corpus_is_an_access_failure(self) -> None:
         (self.root / "outside.txt").write_text("Amber lung workup source.", encoding="utf-8")

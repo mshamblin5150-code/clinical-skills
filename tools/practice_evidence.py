@@ -13,7 +13,7 @@ import stat
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import ExitStack, closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from itertools import pairwise
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -28,7 +28,7 @@ import guidelines_currency
 import guidelines_search
 from practice_age_rows import GRADE_HEADER, select_age_row
 import practice_evidence_snapshot
-from practice_scope import absent_context, contradicts_context
+from practice_scope import CLEARANCE_CHECK, absent_context, contradicts_context
 from repo_root import output_root
 
 if TYPE_CHECKING:
@@ -131,6 +131,8 @@ class LocatorRule:
     fallback: tuple[str, ...]
     populations: tuple[str, ...]
     excluded_populations: tuple[str, ...]
+    index_document: str = ""
+    index_terms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -265,15 +267,13 @@ def _requested_issuers(question: str, rules: list[LocatorRule]) -> tuple[frozens
     return frozenset(), False
 
 
-def _official_locators(question: str, *, use_topics: bool = True) -> LocatorScope:
+def _locator_rules() -> list[LocatorRule]:
     try:
         rows = json.loads(_read(REPO_ROOT, LOCATOR_REGISTRY))
     except (OSError, RuntimeError, ValueError):
         rows = []
     if not isinstance(rows, list) or len(rows) > MAX_SOURCES:
         rows = []
-    text = _phrase_text(question)
-    request = _phrase_text(re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1])
     rules: list[LocatorRule] = []
     seen: set[str] = set()
     for row in rows:
@@ -293,7 +293,15 @@ def _official_locators(question: str, *, use_topics: bool = True) -> LocatorScop
         }
         rules.append(LocatorRule(locator, _phrases(row.get("terms")), _phrases(row.get("authorities")),
                                  _phrases(row.get("decision_terms")), _phrases(row.get("fallback_terms")),
-                                 _phrases(row.get("population_terms")), _phrases(row.get("excluded_population_terms"))))
+                                 _phrases(row.get("population_terms")), _phrases(row.get("excluded_population_terms")),
+                                 str(row.get("index_document", "")), _phrases(row.get("index_terms"))))
+    return rules
+
+
+def _official_locators(question: str, *, use_topics: bool = True) -> LocatorScope:
+    rules = _locator_rules()
+    text = _phrase_text(question)
+    request = _phrase_text(re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1])
     hosts, comparison = _requested_issuers(question, rules)
     if comparison:
         return LocatorScope(issuer_hosts=hosts)
@@ -336,7 +344,7 @@ def _in_locator_scope(passage: Passage, scope: LocatorScope) -> bool:
         except ValueError:
             return False
     matched_urls = {_locator_url(rule.locator["url"]) for rule in scope.matches}
-    if scope.named or url in scope.routed_urls:
+    if scope.named or url in scope.routed_urls or any(rule.populations for rule in scope.matches):
         return url in matched_urls
     if not scope.matches or url in matched_urls:
         return True
@@ -398,12 +406,16 @@ def _manifest_source(entry: object) -> Source | None:
     )
 
 
-def _chunks(text: str) -> Iterator[str]:
+def _chunks(text: str, *, preserve_sentences: bool = False) -> Iterator[str]:
     text = re.sub(r"(?m)^ {0,3}#{1,6}[ \t]+.*$", "", text)
     for paragraph in re.split(r"\n\s*\n", text):
         paragraph = paragraph.strip()
         while len(paragraph) > MAX_PASSAGE_CHARS:
             end = paragraph.rfind(" ", 0, MAX_PASSAGE_CHARS + 1)
+            if preserve_sentences:
+                boundaries = list(re.finditer(r"[.!?](?=\s+[A-Z0-9])", paragraph[:MAX_PASSAGE_CHARS + 1]))
+                if boundaries and boundaries[-1].end() >= MAX_PASSAGE_CHARS // 2:
+                    end = boundaries[-1].end()
             end = end if end >= MAX_PASSAGE_CHARS // 2 else MAX_PASSAGE_CHARS
             yield paragraph[:end]
             paragraph = paragraph[end:].lstrip()
@@ -451,6 +463,7 @@ def _manifest_candidates(
         return
 
     query = set(WORD.findall(question.casefold()))
+    preserve_sentences = CLEARANCE_CHECK.search(question) is not None
     requested = _requested_pairs(re.split(r"(?<=[.!?])\s+|\n+", question.strip())[-1]) if within else set()
     publisher_sections: frozenset[str] = frozenset()
     publisher_title = None
@@ -503,7 +516,7 @@ def _manifest_candidates(
         tokens = WORD.findall(f"{source.title} {source.topic} {text}".casefold())
         matching = Counter(word for word in tokens if word in query)
         document_frequency.update(matching.keys())
-        excerpt = max((chunk for chunk in _chunks(text) if chunk not in exclude),
+        excerpt = max((chunk for chunk in _chunks(text, preserve_sentences=preserve_sentences) if chunk not in exclude),
                       key=lambda chunk: _decision_excerpt_score(chunk, query, requested), default="")
         table_header = None
         if public_snapshot and source.section == "Recommendation Summary":
@@ -606,18 +619,80 @@ def _catalog_url(citation: str) -> str:
     return f"https://doi.org/{doi[0]}" if doi else _source_url(citation)
 
 
+def _edition_passages(
+    index: sqlite3.Connection, doc_id: str, fts_query: str, query: set[str], question: str, source: Source,
+) -> Iterator[tuple[tuple[float, int], Passage]]:
+    rows = index.execute(
+        "SELECT p.number, p.text FROM page_fts JOIN page p ON p.page_id = page_fts.rowid "
+        "JOIN document d ON d.doc_pk = p.doc_pk WHERE page_fts MATCH ? AND d.doc_id = ? "
+        "ORDER BY bm25(page_fts) LIMIT 24", (fts_query, doc_id),
+    )
+    pairs = _requested_pairs(question)
+    candidates = []
+    frequencies: Counter[str] = Counter()
+    for page, text in rows:
+        # Extract neighboring PDF lines together so headings and wrapped rules keep their scope.
+        lines = text.splitlines()
+        for start in range(0, len(lines), 2):
+            excerpt = ""
+            for line in lines[start:start + 6]:
+                if len(excerpt) + len(line) + 1 > MAX_PASSAGE_CHARS:
+                    break
+                excerpt = (excerpt + "\n" + line).strip()
+            if not excerpt:
+                continue
+            terms = set(_words(excerpt)) & query
+            if terms:
+                frequencies.update(terms)
+                candidates.append((page, start, excerpt, terms))
+    weights = {term: math.log1p(len(candidates) / count) for term, count in frequencies.items()}
+    ranked = []
+    for page, start, excerpt, terms in candidates:
+        if len(terms) < min(2, len(query)):
+            continue
+        paired = _requested_pairs(excerpt) & pairs
+        score = (math.fsum(weights[t] for t in sorted(terms))
+                 + math.fsum(weights.get(a, 0) + weights.get(b, 0) for a, b in sorted(paired)))
+        rank = (score, len(terms))
+        ranked.append((rank, page, start, excerpt))
+    selected: list[tuple[int, int]] = []
+    for rank, page, start, excerpt in sorted(ranked, reverse=True):
+        if any(p == page and abs(line - start) < 6 for p, line in selected):
+            continue
+        selected.append((page, start))
+        yield rank, replace(source, section=f"Page {page}").passage(excerpt)
+        if len(selected) == MAX_PASSAGES:
+            break
+
+
 def _index_passages(
-    words: list[str], catalog: list[guidelines_catalog.Row], registry: guidelines_currency.Registry,
+    question: str, words: list[str], catalog: list[guidelines_catalog.Row], registry: guidelines_currency.Registry,
     issues: set[str],
-) -> Iterator[tuple[tuple[int, int], Passage]]:
+) -> Iterator[tuple[tuple[float, int], Passage]]:
     editions = {(entry.society, entry.filename): entry for entry in registry.documents}
-    documents = {f"{row.society}/{row.filename.removesuffix('.pdf')}": row for row in catalog}
-    unique_words = list(dict.fromkeys(words))
-    fts_query = " OR ".join(f'"{word}"' for word in unique_words[:24])
+    normalized = _phrase_text(question)
+    matched = {rule.index_document: rule.locator["url"] for rule in _locator_rules()
+               if rule.index_document and _contains(rule.index_terms, normalized)}
+    sources = {}
+    for row in catalog:
+        edition = editions.get((row.society, row.filename))
+        if edition is None or edition.verdict != "current" or edition.superseded_by:
+            continue
+        path = f"{row.society}/{row.filename}"
+        doc_id = path.removesuffix(".pdf")
+        url = _catalog_url(row.citation) or _catalog_url(edition.join_value) or matched.get(doc_id)
+        if url and row.cls in {"guideline", "recommendation-statement"}:
+            sources[doc_id] = Source(path, row.title, "", url, True, row.topic, row.year,
+                                     "registry_current", edition.observed)
+    query = set(words)
+    fts_query = " OR ".join(f'"{word}"' for word in list(dict.fromkeys(words))[:24])
     try:
         commit = artifact_provenance.checkout_commit(REPO_ROOT)
         with closing(guidelines_search.open_index(expected_commit=commit)) as index:
             hits = guidelines_search.search(index, fts_query, raw=True, limit=24)
+            for doc_id in matched:
+                if doc_id in sources:
+                    yield from _edition_passages(index, doc_id, fts_query, query, question, sources[doc_id])
     except (OSError, SubprocessError, sqlite3.Error):
         issues.add("index_unavailable")
         return
@@ -625,27 +700,14 @@ def _index_passages(
         issues.add("index_unverified")
         return
     for hit in hits:
-        row = documents.get(hit.doc_id)
-        if row is None:
+        source = sources.get(hit.doc_id)
+        if source is None or hit.from_snippet or len(hit.line) >= guidelines_search.MAX_LINE:
             continue
-        edition = editions.get((row.society, row.filename))
-        if edition is None or edition.verdict != "current" or edition.superseded_by:
-            continue
-        url = _catalog_url(row.citation) or _catalog_url(edition.join_value)
-        if (
-            hit.from_snippet
-            or len(hit.line) >= guidelines_search.MAX_LINE
-            or not url
-            or row.cls not in {"guideline", "recommendation-statement"}
-        ):
-            continue
-        score = _score(hit.line, set(unique_words), row.topic)
+        if hit.doc_id in matched:
+            continue  # The edition-specific search already ranked contiguous excerpts from this document.
+        score = _score(hit.line, query, source.topic)
         if score > (0, 0):
-            source = Source(
-                f"{row.society}/{row.filename}", row.title, f"Page {hit.page}", url, True,
-                row.topic, row.year, "registry_current", edition.observed,
-            )
-            yield score, source.passage(hit.line)
+            yield score, replace(source, section=f"Page {hit.page}").passage(hit.line)
 
 
 def _repository_candidates(
@@ -670,7 +732,7 @@ def _repository_candidates(
     except (OSError, RuntimeError, ValueError):
         issues.add("catalog_unavailable")
     else:
-        yield from _index_passages(words, catalog, registry, issues)
+        yield from _index_passages(question, words, catalog, registry, issues)
 
     try:
         entries, problems = coverage_registry.parse_registry(_read(REPO_ROOT, "reference/thresholds/coverage.md"))
@@ -729,8 +791,8 @@ def _publisher_target(question: str, scope: LocatorScope, absences: tuple[str, .
     from practice_cdc_sources import DOCUMENTS
     from practice_publisher_lookup import APPROVED_URLS
 
-    matched = {_document_url(rule.locator["url"]) for rule in scope.matches}
-    if matched:
+    matched = {_document_url(rule.locator["url"]) for rule in scope.matches if not rule.index_document}
+    if scope.matches:
         url = next(iter(matched)) if len(matched) == 1 else None
         return url if url in APPROVED_URLS else None
     if scope.routed_urls or scope.issuer_hosts != {"cdc.gov"}:

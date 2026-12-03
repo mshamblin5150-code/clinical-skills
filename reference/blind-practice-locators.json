@@ -10,6 +10,39 @@
     "access": "Check the bronchodilator responsiveness row for the applicable population in the audited 2026 PDF."
   },
   {
+    "id": "gina-asthma-summary-guide",
+    "index_document": "GINA/GINA-Summary-Guide-2026-WEB-WMS",
+    "index_terms": ["GINA", "asthma", "peak flow", "peak expiratory flow"],
+    "title": "GINA Summary Guide for Asthma Management and Prevention",
+    "section": "2026 Summary Guide",
+    "url": "https://ginasthma.org/wp-content/uploads/2026/07/GINA-Summary-Guide-2026-WEB-WMS.pdf",
+    "authorities": ["gina", "global initiative for asthma"],
+    "terms": ["gina", "global initiative for asthma"],
+    "access": "Use the current audited local edition and cite the applicable page."
+  },
+  {
+    "id": "gold-copd-report",
+    "index_document": "GOLD/GOLD-REPORT-2026-v1.3-8Dec2025_WMV2",
+    "index_terms": ["GOLD report", "GOLD guideline", "COPD", "chronic obstructive pulmonary disease"],
+    "title": "GOLD Global Strategy for the Diagnosis, Management, and Prevention of COPD",
+    "section": "2026 Report, version 1.3",
+    "url": "https://goldcopd.org/wp-content/uploads/2026/01/GOLD-REPORT-2026-v1.3-8Dec2025_WMV2.pdf",
+    "authorities": ["gold", "global initiative for chronic obstructive lung disease"],
+    "terms": ["gold report", "gold guideline", "global initiative for chronic obstructive lung disease"],
+    "access": "Use the current audited full report and cite the applicable page."
+  },
+  {
+    "id": "cdc-opioid-prescribing",
+    "index_document": "CDC/CDC Clinical Practice Guideline for Prescribing Opioids for Pain — United States, 2022 MMWR",
+    "index_terms": ["opioid", "opioids"],
+    "title": "CDC Clinical Practice Guideline for Prescribing Opioids for Pain",
+    "section": "United States, 2022",
+    "url": "https://www.cdc.gov/mmwr/volumes/71/rr/rr7103a1.htm",
+    "authorities": ["cdc", "centers for disease control and prevention"],
+    "terms": ["opioid prescribing", "opioid monitoring", "outpatient pain guideline", "cdc opioid guideline"],
+    "access": "Read the pertinent recommendation and implementation considerations in the audited local document."
+  },
+  {
     "id": "cdc-tetanus-wound-management",
     "title": "CDC Clinical Guidance for Wound Management to Prevent Tetanus",
     "section": "Wound assessment and care; Tetanus vaccination status evaluation; TIG assessment",
