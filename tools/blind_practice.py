@@ -121,7 +121,7 @@ def report(path):
 
 def score(path, key_file):
     saved = report(path)
-    if saved["pending"] or not saved["total"]:
+    if saved["pending"] or not saved["total"] or any(item.get("estimate_pending") for item in saved["items"]):
         raise ValueError("Finish the first pass before opening the answer key.")
     keys = json.loads(key_file.read_text(encoding="utf-8-sig"))
     ids = {item["id"] for item in saved["items"]}

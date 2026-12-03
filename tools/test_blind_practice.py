@@ -217,6 +217,32 @@ class PracticeBatch(unittest.TestCase):
             self.assertEqual(row["attempts"], 1)
             self.assertNotIn("estimate_pending", row)
 
+    def test_score_keeps_the_key_unopened_until_the_estimate_finishes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "ledger.db"
+            key = Path(tmp) / "unopened-key.json"
+            items = bp.parse_items("1. Which color?\nA. blue\nB. red")
+
+            def retrieve(*_):
+                return {"status": "no_match", "passages": []}
+
+            def solve(*_):
+                return dict(status="no_match", answer=None, reason="No passage.", citations=[])
+
+            def interrupt(*_):
+                raise KeyboardInterrupt
+
+            with self.assertRaises(KeyboardInterrupt):
+                bp.run(db, items, None, (), retrieve, solve, estimate=interrupt)
+            self.assertEqual(bp.report(db)["pending"], 0)
+            with self.assertRaisesRegex(ValueError, "Finish the first pass before opening the answer key"):
+                bp.score(db, key)
+
+            bp.run(db, items, None, (), retrieve, solve,
+                   estimate=lambda *_: {"answer": "blue", "confidence": 30, "qualification": "Guess."})
+            key.write_text('{"1":"blue"}', encoding="utf-8")
+            self.assertEqual(bp.score(db, key)["first"]["correct_provisional_guesses"], 1)
+
     def test_saved_guess_is_scored_separately_and_never_counted_as_verified(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "ledger.db"
@@ -248,3 +274,4 @@ class PracticeBatch(unittest.TestCase):
             self.assertEqual(result["first"]["correct"], 0)
             self.assertEqual(result["latest"]["correct"], 1)
             self.assertEqual(result["first"]["answered"], 1)
+            self.assertNotIn("provisional_guesses", result["latest"])
