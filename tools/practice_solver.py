@@ -187,7 +187,7 @@ def source_spans(passages: dict[str, Passage]) -> dict[str, tuple[str, str]]:
                 for row in table_witnessable_rows(list(lines)):
                     spans[f"w{len(spans) + 1}"] = (passage.id, row)
                 continue
-            for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])|\n\s*\n", "".join(lines)):
+            for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])|\n\s*\n|\n(?=(?:Adults|Children):)", "".join(lines)):
                 start = 0
                 while start < len(sentence):
                     end = min(start + MAX_WITNESS_CHARS, len(sentence))
@@ -872,7 +872,16 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     source_task = ("Select the source on the requested decision across the stated age groups. A source can govern the "
                    "topic even when the age is unresolved. Use X when no source covers the decision." if uncertain_age else
                    "Select the source passage that governs this question. Use X if none has an applicable rule.")
-    headings = {"Source headings": {code: f"{p.title} ({p.section})" for code, p in primary.items()}} if packet.subject_scoped else {}
+    threshold_question = any(NUMERIC_BOUND.search(p.text) for p in primary.values()) and re.search(
+        r"\b(?:criterion|criteria|threshold|cutoff|positive .{0,32}response)\b", packet.question, re.I,
+    )
+    if threshold_question:
+        source_task = (
+            "Which source defines the requested measurement criterion for this population, test, and setting? "
+            "Choose the source of the criterion independently of the measured value. A value on either side of "
+            "the cutoff is interpreted using the same rule. Use X if no source defines the applicable criterion."
+        )
+    headings = {"Source headings": {code: f"{p.title} ({p.section})" for code, p in primary.items()}} if packet.subject_scoped or threshold_question else {}
     source = ask("source_selector", source_task,
                  "".join(primary) + "X", Question=packet.question, Sources=source_texts, **headings)
     if source == "X":
@@ -917,11 +926,18 @@ def solve_choices(packet: Packet, port: int, deadline: float, stages: list[dict]
     elif passage.table_header is not None or (QUESTION_AGE.search(packet.question) and GRADE_HEADER in passage.text.splitlines()):
         return Decision("insufficient_evidence", None, UNSETTLED_REASONS["insufficient_evidence"], (), ())
     else:
-        witness = ask("witness_selector", (
+        witness_task = (
             "Which source sentence directly governs the question? Compare each sentence's required conditions with the facts "
             "in the question. If a necessary condition is absent or contradicted, or the rule is restricted to a different "
             "time or population, it does not apply. A fact the question omits is unknown. It does not establish the positive "
-            "or negative version of a condition. Use X if none applies. Prefer an applicable exception over a general rule."),
+            "or negative version of a condition. Use X if none applies. Prefer an applicable exception over a general rule.")
+        if threshold_question:
+            witness_task = (
+                "Select the quoted rule defining the requested measurement criterion for the case population, test "
+                "and setting. Select it whether the observed result meets it or falls short. Use X when no rule "
+                "defines this criterion for this case. Other populations and other tests cannot establish it."
+            )
+        witness = ask("witness_selector", witness_task,
             "".join(snippets) + "X", Question=packet.question,
             **{"Source sentences": {code: text for code, (_, text) in snippets.items()}})
     if witness == "X":

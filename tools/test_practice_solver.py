@@ -699,6 +699,13 @@ class PracticeSolverTests(unittest.TestCase):
             self.assertIn(context, content)
             self.assertIn(comparisons[0], content)
 
+    def test_population_rows_in_a_plain_text_table_are_distinct_verbatim_witnesses(self):
+        adult = "Adults: the increase must be at least 18 units."
+        child = "Children: use at least 11 percent of the predicted value."
+        text = f"Change after the fixture challenge\n{adult}\n{child}"
+        packet = parse_packet(ITEM, {**EVIDENCE, "passages": [{**PRIMARY_PASSAGE, "text": text}]})
+        self.assertEqual([quote for _, quote in packet.spans.values()], text.splitlines())
+
     def test_table_row_witness_retains_multiple_sentences_and_final_cell(self):
         header = "Population | Recommendation | Grade"
         first = "Registered operators | Sort the sample at intake. See the routing note for exceptions. | Amber"

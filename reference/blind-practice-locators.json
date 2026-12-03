@@ -1,5 +1,15 @@
 [
   {
+    "id": "gina-asthma-bronchodilator-response",
+    "title": "GINA Summary Guide for Asthma Management and Prevention",
+    "section": "Page 8, Table 1 — Positive bronchodilator responsiveness test",
+    "url": "https://ginasthma.org/wp-content/uploads/2026/07/GINA-Summary-Guide-2026-WEB-WMS.pdf",
+    "authorities": ["gina", "global initiative for asthma"],
+    "terms": ["spirometry", "spirometric", "fev1", "fvc", "bronchodilator response", "bronchodilator responsiveness"],
+    "decision_terms": ["bronchodilator", "reversibility", "reversible airflow", "after albuterol", "after salbutamol", "post albuterol", "post salbutamol"],
+    "access": "Check the bronchodilator responsiveness row for the applicable population in the audited 2026 PDF."
+  },
+  {
     "id": "cdc-tetanus-wound-management",
     "title": "CDC Clinical Guidance for Wound Management to Prevent Tetanus",
     "section": "Wound assessment and care; Tetanus vaccination status evaluation; TIG assessment",

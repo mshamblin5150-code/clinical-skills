@@ -6,6 +6,7 @@ Open the issuer's current recommendation when a batch or completed-exam review i
 
 | Topic | Section to open | Official source |
 | --- | --- | --- |
+| Asthma bronchodilator responsiveness | Check the age-specific row in Table 1 on page 8. The practice lookup verifies the 2026 PDF against the audited digest before caching the row privately. The first read needs the repo PDF engine or macOS PDFKit. | [GINA 2026 Summary Guide](https://ginasthma.org/wp-content/uploads/2026/07/GINA-Summary-Guide-2026-WEB-WMS.pdf) |
 | Tetanus wound management | Wound assessment and care, Tetanus vaccination status evaluation, and TIG assessment. The CDC page records a September 8, 2026 update. | [CDC clinical guidance](https://www.cdc.gov/tetanus/hcp/clinical-guidance/index.html) |
 | Group A streptococcal pharyngitis | Diagnosis, Testing and diagnosis, and Treatment. Open Negative RADT for the age-specific culture decision. | [CDC group A strep guidance](https://www.cdc.gov/group-a-strep/hcp/clinical-guidance/strep-throat.html) |
 | Hepatitis B vaccination | Who should be vaccinated. CDC's ACIP summary distinguishes age groups and risk factors. | [CDC vaccine administration](https://www.cdc.gov/hepatitis-b/hcp/vaccine-administration/index.html) |
