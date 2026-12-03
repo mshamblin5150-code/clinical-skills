@@ -344,7 +344,7 @@ def _in_locator_scope(passage: Passage, scope: LocatorScope) -> bool:
         except ValueError:
             return False
     matched_urls = {_locator_url(rule.locator["url"]) for rule in scope.matches}
-    if scope.named or url in scope.routed_urls:
+    if scope.named or url in scope.routed_urls or any(rule.populations for rule in scope.matches):
         return url in matched_urls
     if not scope.matches or url in matched_urls:
         return True

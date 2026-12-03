@@ -337,6 +337,8 @@ class PracticeEvidenceTests(unittest.TestCase):
              "Synthetic prenatal hepatitis B infection screening uses the marked specimen at the first prenatal visit."),
             ("adults", adult, "Hepatitis B infection screening in adolescents and adults",
              "Synthetic hepatitis B infection screening is offered to adults with the named risk factor."),
+            ("other-adults", "https://example.org/adult-hbv-screening", "Hepatitis B infection screening in adults",
+             "Synthetic adult hepatitis B infection screening uses a separate eligibility rule."),
             ("vaccine", vaccine, "Hepatitis B Vaccine Administration",
              "Synthetic hepatitis B vaccination is offered to adults at this visit. See other guidance for screening."),
             ("other-screening", uspstf + "hepatitis-c-screening", "Hepatitis C infection screening",
